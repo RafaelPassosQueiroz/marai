@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Conversation, ConversationState, Speech } from '../models/types';
+import type { Conversation, ConversationState, Message } from '../models/types';
 import { api, ApiError } from '../services/api';
 import { revealedText, speechCues } from '../services/reveal';
 import { useAudioRecorder } from './useAudioRecorder';
@@ -22,12 +22,13 @@ export function useConversationViewModel(
     const recording = useAudioRecorder(maxSeconds);
     const [revealed, setRevealed] = useState('');
     const [progress, setProgress] = useState(0);
-    const [speechMessage, setSpeechMessage] = useState('');
-    const [speechContent, setSpeechContent] = useState('');
+    const [speechMessage, setSpeechMessage] = useState<Message | null>(null);
+    const [pendingReplyId, setPendingReplyId] = useState<string | null>(null);
     const activeSpeech = useRef<{
         id: string;
         content: string;
         cues: ReturnType<typeof speechCues>;
+        started: boolean;
     } | null>(null);
     const [retryKind, setRetryKind] = useState<'turn' | 'voice' | 'upload' | null>(null);
     const audio = useRef<HTMLAudioElement | null>(null);
@@ -80,14 +81,32 @@ export function useConversationViewModel(
         };
     }, [stopAudio]);
 
+    async function requestWithRecovery<T>(request: () => Promise<T>): Promise<T> {
+        let retried = false;
+        for (;;) {
+            try {
+                return await request();
+            } catch (error) {
+                if (!alive.current || !(error instanceof ApiError)) throw error;
+                if (!error.retryAfter) {
+                    if (retried || !error.retryable) throw error;
+                    retried = true;
+                }
+                await new Promise((resolve) => setTimeout(resolve, error.retryAfter * 1000 || 750));
+                if (!alive.current) throw error;
+            }
+        }
+    }
+
     const syncPlayback = useCallback(() => {
         const player = audio.current;
         const speech = activeSpeech.current;
-        if (!alive.current || !player || !speech) return;
+        if (!alive.current || !player || !speech?.started) return;
         const { currentTime, duration, ended } = player;
-        setRevealed(
-            ended ? speech.content : revealedText(speech.content, currentTime, duration, speech.cues),
-        );
+        const spoken = speech.cues.length
+            ? revealedText(speech.content, currentTime, duration, speech.cues)
+            : '';
+        setRevealed(ended ? speech.content : spoken);
         const playbackProgress =
             Number.isFinite(duration) && duration > 0 && Number.isFinite(currentTime)
                 ? Math.max(0, Math.min(1, currentTime / duration))
@@ -112,22 +131,40 @@ export function useConversationViewModel(
         setState('paused');
     }
 
-    async function continueAudio() {
-        const player = audio.current;
-        if (!player || busyRef.current || recording.hasDraft()) return;
+    function failSpeech(content: string, message: string) {
+        stopAudio();
+        setState('error');
+        setError(message);
+        setRetryKind('voice');
+        setRevealed(content);
+        setPendingReplyId(null);
+    }
+
+    async function startPlayback(player: HTMLAudioElement) {
+        const speech = activeSpeech.current;
+        if (!speech) return;
+        setError('');
         try {
             await player.play();
             if (!alive.current || player !== audio.current) return;
+            speech.started = true;
             syncPlayback();
             setState('playing');
-            setError('');
-        } catch {
+        } catch (error) {
             if (!alive.current || player !== audio.current) return;
-            setState('paused');
-            setError(
-                'O navegador não conseguiu iniciar o áudio. Clique em Continuar para tentar novamente.',
-            );
+            if (error instanceof DOMException && error.name === 'NotAllowedError') {
+                setState('paused');
+                setError('Clique em Continuar para iniciar a reprodução do áudio.');
+            } else {
+                failSpeech(speech.content, 'Não foi possível reproduzir. Tente ouvir novamente.');
+            }
         }
+    }
+
+    async function continueAudio() {
+        const player = audio.current;
+        if (!player || busyRef.current || recording.hasDraft()) return;
+        await startPlayback(player);
     }
 
     async function restartAudio() {
@@ -139,14 +176,15 @@ export function useConversationViewModel(
             await play();
             return;
         }
+        speech.started = false;
         player.pause();
         player.currentTime = 0;
         setProgress(0);
-        setRevealed(speech.cues.length ? '' : speech.content);
+        setRevealed('');
         await continueAudio();
     }
 
-    async function play(message = lastMessage) {
+    async function play(message = lastMessage, newReply = false) {
         if (!message || busyRef.current || recording.hasDraft()) return;
         if (audio.current && activeSpeech.current?.id === message.id && state !== 'error') {
             await restartAudio();
@@ -158,10 +196,12 @@ export function useConversationViewModel(
         setState('voicing');
         setError('');
         setRetryKind(null);
-        setRevealed(message.content);
-        setSpeechContent(message.content);
+        setSpeechMessage(message);
+        setPendingReplyId(newReply ? message.id : null);
+        setRevealed('');
+        setProgress(0);
         try {
-            const result: Speech = await api.speech(conversation.id, message.id);
+            const result = await requestWithRecovery(() => api.speech(conversation.id, message.id));
             if (!alive.current) return;
             const binary = Uint8Array.from(atob(result.audio), (c) => c.charCodeAt(0));
             const url = URL.createObjectURL(new Blob([binary], { type: result.mime }));
@@ -173,9 +213,8 @@ export function useConversationViewModel(
                 id: message.id,
                 content: message.content,
                 cues,
+                started: false,
             };
-            setSpeechMessage(message.id);
-            setProgress(0);
             const syncCurrentPlayer = () => {
                 if (player === audio.current) syncPlayback();
             };
@@ -187,35 +226,21 @@ export function useConversationViewModel(
                     setState('idle');
                     setRevealed(message.content);
                     setProgress(1);
+                    setPendingReplyId(null);
                 }
             };
             player.onerror = () => {
                 if (alive.current && player === audio.current) {
-                    setState('error');
-                    setError('Não foi possível reproduzir. Tente ouvir novamente.');
-                    setRetryKind('voice');
-                    setRevealed(message.content);
+                    failSpeech(message.content, 'Não foi possível reproduzir. Tente ouvir novamente.');
                 }
             };
-            try {
-                setRevealed(cues.length ? '' : message.content);
-                await player.play();
-                if (alive.current && player === audio.current) {
-                    syncPlayback();
-                    setState('playing');
-                }
-            } catch {
-                if (!alive.current || player !== audio.current) return;
-                setState('paused');
-                syncPlayback();
-                setError('Seu navegador pausou o áudio. Clique em Continuar para reproduzir.');
-            }
+            await startPlayback(player);
         } catch (error) {
             if (alive.current) {
-                setError((error as Error).message);
-                setState('error');
-                setRetryKind('voice');
-                setRevealed(message.content);
+                const detail = error instanceof ApiError && error.retryable
+                    ? 'A resposta foi salva. Não foi possível carregar o áudio. Tente ouvir novamente.'
+                    : (error as Error).message;
+                failSpeech(message.content, detail);
             }
         } finally {
             busyRef.current = false;
@@ -239,40 +264,47 @@ export function useConversationViewModel(
                 version: current.current.version,
             };
         const operation = pending.current;
+        let result: Conversation;
         try {
-            const result = await api.turn(
+            result = await requestWithRecovery(() => api.turn(
                 conversation.id,
                 operation.action,
                 operation.text,
                 operation.version,
                 operation.id,
-            );
-            if (!alive.current) return;
-            onUpdate(result);
-            current.current = result;
-            pending.current = null;
-            if (action === 'message') setText('');
-            const last = result.messages?.at(-1);
-            setRevealed(last?.content ?? '');
-            busyRef.current = false;
-            if (last?.role === 'assistant') await play(last);
-            else setState('idle');
+            ));
         } catch (error) {
             if (!alive.current) return;
             if (error instanceof ApiError && error.status === 409) {
                 pending.current = null;
                 try {
-                    onUpdate(await api.conversation(conversation.id));
+                    const refreshed = await api.conversation(conversation.id);
+                    if (!alive.current) return;
+                    onUpdate(refreshed);
                 } catch {
                     /* Original error remains visible. */
                 }
             }
-            setError((error as Error).message);
+            if (!alive.current) return;
+            setError(error instanceof ApiError && error.retryable
+                ? 'Não foi possível confirmar o envio da resposta. Tente novamente.'
+                : (error as Error).message);
             setState('error');
             setRetryKind(pending.current ? 'turn' : null);
+            return;
         } finally {
             busyRef.current = false;
         }
+        if (!alive.current) return;
+        current.current = result;
+        pending.current = null;
+        if (action === 'message') setText('');
+        const last = result.messages?.at(-1);
+        // Set up the hidden speech before publishing the new message to the view.
+        const playback = last?.role === 'assistant' ? play(last, true) : null;
+        if (!playback) setState('idle');
+        onUpdate(result);
+        await playback;
     }
 
     async function upload(blob: Blob) {
@@ -280,24 +312,29 @@ export function useConversationViewModel(
         busyRef.current = true;
         setState('uploading');
         setError('');
+        setRetryKind(null);
         failedAudio.current = blob;
+        let transcript: string;
         try {
-            const result = await api.transcribe(conversation.id, blob);
-            if (!alive.current) return;
-            setText(result.text);
-            failedAudio.current = null;
-            recording.discard();
-            busyRef.current = false;
-            await send('message', result.text);
+            const result = await requestWithRecovery(() => api.transcribe(conversation.id, blob));
+            transcript = result.text;
         } catch (error) {
             if (alive.current) {
-                setError((error as Error).message);
+                setError(error instanceof ApiError && error.retryable
+                    ? 'Não foi possível transcrever o áudio. Sua gravação está pronta para tentar novamente.'
+                    : (error as Error).message);
                 setState('error');
                 setRetryKind('upload');
             }
+            return;
         } finally {
             busyRef.current = false;
         }
+        if (!alive.current) return;
+        setText(transcript);
+        failedAudio.current = null;
+        recording.discard();
+        await send('message', transcript);
     }
 
     async function microphone() {
@@ -340,7 +377,7 @@ export function useConversationViewModel(
         else await play();
     }
     async function retry() {
-        if (retryKind === 'voice') await play();
+        if (retryKind === 'voice') await play(speechMessage ?? lastMessage);
         else if (retryKind === 'upload' && failedAudio.current) await upload(failedAudio.current);
         else if (pending.current) await send(pending.current.action, pending.current.text, true);
     }
@@ -359,7 +396,8 @@ export function useConversationViewModel(
         discardRecording,
         sendRecording,
         displayText,
-        playbackText: speechContent || lastMessage?.content || '',
+        playbackText: speechMessage?.content || lastMessage?.content || '',
+        pendingReplyId,
         progress,
         busy,
         lastMessage,

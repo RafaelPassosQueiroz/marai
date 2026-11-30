@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { ConversationView } from './ConversationView';
 import { defaultCharacter } from '../models/catalog';
-import type { Conversation } from '../models/types';
+import type { Conversation, Speech } from '../models/types';
 import { api } from '../services/api';
 
 it('keeps only user-input and replay actions available after a prohibited message', async () => {
@@ -145,5 +145,76 @@ it('offers recording controls and a local preview, and sends only from Enviar á
         vi.unstubAllGlobals();
         if (originalMedia) Object.defineProperty(navigator, 'mediaDevices', originalMedia);
         else Reflect.deleteProperty(navigator, 'mediaDevices');
+    }
+});
+
+it('keeps a new response hidden in the balloon and transcript until the audio reveals it', async () => {
+    Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    class Player {
+        static current: Player;
+        currentTime = 0;
+        duration = 3;
+        ontimeupdate: (() => void) | null = null;
+        onended: (() => void) | null = null;
+        constructor() { Player.current = this; }
+        async play() {}
+        pause() {}
+    }
+    vi.stubGlobal('Audio', Player);
+    const initial: Conversation = {
+        id: 'voice-test', character_id: 'friend', title: 'Test', snapshot: defaultCharacter,
+        language: 'en', level: 'B1', scene: 'park', version: 0, messages: [],
+        created_at: '', updated_at: '',
+    };
+    const reply = 'Hello, friend!';
+    const turn = vi.spyOn(api, 'turn').mockResolvedValue({
+        ...initial, version: 1, messages: [
+            { id: 'reply', role: 'assistant', content: reply, revision: 0, created_at: '' },
+        ],
+    });
+    let finishSynthesis!: (speech: Speech) => void;
+    const speech = vi.spyOn(api, 'speech').mockImplementation(
+        () => new Promise((resolve) => { finishSynthesis = resolve; }),
+    );
+    function Harness() {
+        const [conversation, update] = useState(initial);
+        return <ConversationView conversation={conversation} onUpdate={update} onBack={() => {}} />;
+    }
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const displayed = () => [
+        container.querySelector('.speech-text')!.textContent,
+        container.querySelector('.transcript-message.assistant p')!.textContent,
+    ];
+    try {
+        await act(async () => { root.render(<Harness />); });
+        await act(async () => {
+            container.querySelector<HTMLButtonElement>('[aria-label="Ver transcrição da conversa"]')!.click();
+            container.querySelector<HTMLButtonElement>('.start-bubble .secondary')!.click();
+        });
+        expect(container.querySelector('.conversation-status')!.textContent).toContain('Preparando a voz');
+        expect(displayed()).toEqual(['', '']);
+        expect(container.querySelector('[role="alert"]')).toBeNull();
+
+        await act(async () => { finishSynthesis({
+            audio: btoa('test-audio'), mime: 'audio/mpeg', provider: 'speechify', voice: 'test',
+            timings: [
+                { start: 0.1, end: 0.6, text: 'Hello' },
+                { start: 2, end: 2.8, text: 'friend' },
+            ],
+        }); });
+        expect(displayed()).toEqual(['', '']);
+        await act(async () => {
+            Player.current.currentTime = 0.4;
+            Player.current.ontimeupdate?.();
+        });
+        expect(displayed()).toEqual(['Hello', 'Hello']);
+        await act(async () => { Player.current.onended?.(); });
+        expect(displayed()).toEqual([reply, reply]);
+    } finally {
+        await act(async () => root.unmount());
+        speech.mockRestore();
+        turn.mockRestore();
+        vi.unstubAllGlobals();
     }
 });

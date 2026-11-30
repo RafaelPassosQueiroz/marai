@@ -115,6 +115,25 @@ def test_duplicate_retry_is_idempotent_and_stale_version_rejected(client, ai):
     assert turn(client, conv, "unique-id-002").status_code == 409
 
 
+def test_only_the_same_in_progress_turn_can_be_retried(client, ai, monkeypatch):
+    from app.config import settings
+    from app.viewmodels.conversation import active_operations
+
+    register(client)
+    conv = conversation(client, character(client))
+    monkeypatch.setitem(active_operations, conv["id"], "pending-turn-001")
+    monkeypatch.setitem(client.headers, "Origin", settings.frontend_url.rstrip("/"))
+
+    pending = turn(client, conv, "pending-turn-001")
+    assert pending.status_code == 409
+    assert pending.headers["Retry-After"] == "2"
+    assert pending.headers["Access-Control-Expose-Headers"] == "Retry-After"
+    conflict = turn(client, conv, "different-turn-002")
+    assert conflict.status_code == 409
+    assert "Retry-After" not in conflict.headers
+    assert not ai
+
+
 def test_blocked_input_and_regeneration_stay_platonic(client, ai):
     register(client)
     conv = conversation(client, character(client))
