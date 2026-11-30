@@ -11,19 +11,24 @@ from ..services.dialogue import reply, summarize, allowed_history
 from ..repositories import own_conversation, conversation_data
 from ..models import Conversation
 
-active_operations: set[str] = set()
+active_operations: dict[str, str] = {}
 
 
 async def submit_turn(conversation_id, data, user, db):
     conv = own_conversation(db, user, conversation_id)
-    previous_op = db.scalar(
-        select(Operation).where(
-            Operation.conversation_id == conv.id,
-            Operation.request_id == data.request_id,
-        )
+    operation_query = select(Operation).where(
+        Operation.conversation_id == conv.id,
+        Operation.request_id == data.request_id,
     )
+    previous_op = db.scalar(operation_query)
     if previous_op:
+        if previous_op.version > conv.version:
+            db.refresh(conv)
         return conversation_data(conv)
+    if active_operations.get(conv.id) == data.request_id:
+        raise HTTPException(
+            409, "A resposta ainda está sendo processada.", headers={"Retry-After": "2"}
+        )
     rate_limit(f"turn:{user.id}", 25, 60)
     if conv.id in active_operations or conv.version != data.expected_version:
         raise HTTPException(
@@ -36,7 +41,7 @@ async def submit_turn(conversation_id, data, user, db):
     ):
         # No button/API action can continue the dialogue instead of a reformulated user turn.
         return conversation_data(conv)
-    active_operations.add(conv.id)
+    active_operations[conv.id] = data.request_id
     try:
         messages = list(conv.messages)
         old_version = conv.version
@@ -111,6 +116,8 @@ async def submit_turn(conversation_id, data, user, db):
         )
         if changed.rowcount != 1:
             db.rollback()
+            if db.scalar(operation_query):
+                return conversation_data(conv)
             raise HTTPException(
                 409, "A conversa mudou em outra janela. Recarregue para continuar."
             )
@@ -153,4 +160,4 @@ async def submit_turn(conversation_id, data, user, db):
         db.rollback()
         raise
     finally:
-        active_operations.discard(conversation_id)
+        active_operations.pop(conversation_id, None)

@@ -3,13 +3,13 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useConversationViewModel } from './useConversationViewModel';
-import { api } from '../services/api';
+import { api, ApiError } from '../services/api';
 import { defaultCharacter } from '../models/catalog';
 import type { Conversation } from '../models/types';
 
-vi.mock('../services/api', () => ({
+vi.mock('../services/api', async (importOriginal) => ({
     api: { transcribe: vi.fn(), turn: vi.fn(), speech: vi.fn(), conversation: vi.fn() },
-    ApiError: class extends Error {},
+    ApiError: (await importOriginal<typeof import('../services/api')>()).ApiError,
 }));
 
 const conversation: Conversation = {
@@ -62,10 +62,11 @@ let root: Root;
 let vm: ReturnType<typeof useConversationViewModel>;
 let stopTrack: ReturnType<typeof vi.fn>;
 let capture: ReturnType<typeof vi.fn>;
+let updateConversation: ReturnType<typeof vi.fn>;
 let activeConversation: Conversation;
 
 function Harness() {
-    vm = useConversationViewModel(activeConversation, vi.fn());
+    vm = useConversationViewModel(activeConversation, updateConversation);
     return null;
 }
 
@@ -76,6 +77,7 @@ beforeEach(async () => {
     Recorder.instances = [];
     stopTrack = vi.fn();
     capture = vi.fn().mockResolvedValue({ getTracks: () => [{ stop: stopTrack }] });
+    updateConversation = vi.fn();
     Object.defineProperty(navigator, 'mediaDevices', {
         configurable: true,
         value: { getUserMedia: capture },
@@ -267,10 +269,10 @@ describe('conversation playback and recording drafts', () => {
             });
         });
         expect(vm.state).toBe('playing');
-        expect(vm.displayText).toBe('Hello.');
+        expect(vm.displayText).toBe('');
         await act(async () => {
             Player.latest.currentTime = 10;
-            Player.latest.ontimeupdate?.();
+            Player.latest.onended?.();
         });
         expect(vm.displayText).toBe('Hello.');
         let finish!: (result: Conversation) => void;
@@ -344,7 +346,7 @@ describe('conversation playback and recording drafts', () => {
     });
 
     it('retains the recording for retry after transcription failure, with no fictional message', async () => {
-        vi.mocked(api.transcribe).mockRejectedValueOnce(new Error('Connection failed'));
+        vi.mocked(api.transcribe).mockRejectedValueOnce(new ApiError('Formato de áudio não suportado.', 415));
         await act(async () => {
             await vm.microphone();
         });
@@ -356,6 +358,7 @@ describe('conversation playback and recording drafts', () => {
         });
         expect(vm.state).toBe('recording-ready');
         expect(vm.retryKind).toBe('upload');
+        expect(vm.error).toBe('Formato de áudio não suportado.');
         expect(api.turn).not.toHaveBeenCalled();
         const original = vi.mocked(api.transcribe).mock.calls[0][1];
         await act(async () => {
@@ -364,6 +367,91 @@ describe('conversation playback and recording drafts', () => {
         expect(api.transcribe).toHaveBeenCalledTimes(2);
         expect(vi.mocked(api.transcribe).mock.calls[1][1]).toBe(original);
         expect(api.turn).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps loading through recoverable errors and confirms the same recorded turn once', async () => {
+        vi.useFakeTimers();
+        class Player {
+            static latest: Player;
+            currentTime = 0;
+            duration = 4;
+            ontimeupdate: (() => void) | null = null;
+            onloadedmetadata: (() => void) | null = null;
+            constructor() { Player.latest = this; }
+            play = vi.fn(() => new Promise<void>((resolve) => { beginPlayback = resolve; }));
+            pause() {}
+        }
+        let beginPlayback!: () => void;
+        vi.stubGlobal('Audio', Player);
+        vi.mocked(api.transcribe).mockRejectedValueOnce(new ApiError('Connection lost', 0, true));
+        vi.mocked(api.turn)
+            .mockRejectedValueOnce(new ApiError('Interrupted body', 200, true))
+            .mockRejectedValueOnce(new ApiError('Processing', 409, false, 2));
+        vi.mocked(api.speech)
+            .mockRejectedValueOnce(new ApiError('Gateway', 504, true))
+            .mockResolvedValue({
+                audio: btoa('test-audio'), mime: 'audio/mpeg', provider: 'speechify', voice: 'test',
+                timings: [
+                    { start: 0, end: 0.2, text: 'Which' },
+                    { start: 0.7, end: 0.95, text: 'music' },
+                    { start: 1.2, end: 1.4, text: 'do' },
+                    { start: 1.5, end: 1.8, text: 'you' },
+                    { start: 2.1, end: 2.6, text: 'like' },
+                ],
+            });
+        await act(async () => { await vm.microphone(); });
+        await act(async () => { await vm.microphone(); });
+        await act(async () => { void vm.sendRecording(); });
+        expect(vm.state).toBe('uploading');
+        expect(vm.error).toBe('');
+        expect(api.turn).not.toHaveBeenCalled();
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(750); });
+        expect(vm.state).toBe('thinking');
+        expect(vm.error).toBe('');
+        expect(api.transcribe).toHaveBeenCalledTimes(2);
+        expect(vi.mocked(api.transcribe).mock.calls[0][1]).toBe(vi.mocked(api.transcribe).mock.calls[1][1]);
+        await act(async () => { await vi.advanceTimersByTimeAsync(750); });
+        expect(vm.state).toBe('thinking');
+        expect(vm.error).toBe('');
+        expect(api.turn).toHaveBeenCalledTimes(2);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+        expect(vm.state).toBe('voicing');
+        expect(vm.displayText).toBe('');
+        expect(vm.error).toBe('');
+        const calls = vi.mocked(api.turn).mock.calls;
+        expect(calls).toHaveLength(3);
+        expect(calls[1]).toEqual(calls[0]);
+        expect(calls[2]).toEqual(calls[0]);
+        expect(updateConversation).toHaveBeenCalledTimes(1);
+
+        await act(async () => { await vi.advanceTimersByTimeAsync(750); });
+        await act(async () => { Player.latest.onloadedmetadata?.(); });
+        expect(vm.state).toBe('voicing');
+        expect(vm.displayText).toBe('');
+        expect(vm.error).toBe('');
+        await act(async () => { beginPlayback(); });
+        expect(vm.state).toBe('playing');
+        expect(vm.displayText).toBe('Which');
+        expect(vm.error).toBe('');
+    });
+
+    it('shows the saved reply only after voice preparation fails definitively', async () => {
+        vi.useFakeTimers();
+        vi.mocked(api.speech).mockRejectedValue(new ApiError('Gateway', 504, true));
+
+        await act(async () => { void vm.send('message', 'Hello.'); });
+        expect(vm.state).toBe('voicing');
+        expect(vm.displayText).toBe('');
+        expect(vm.error).toBe('');
+        await act(async () => { await vi.advanceTimersByTimeAsync(750); });
+        expect(vm.displayText).toBe('Which music do you like?');
+        expect(vm.error).toContain('A resposta foi salva.');
+        expect(vm.retryKind).toBe('voice');
+        expect(api.speech).toHaveBeenCalledTimes(2);
+        expect(api.turn).toHaveBeenCalledTimes(1);
+        expect(updateConversation).toHaveBeenCalledTimes(1);
     });
 
     it('pauses capture and its clock, then resumes the same recording without sending', async () => {

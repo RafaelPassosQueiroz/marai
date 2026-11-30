@@ -473,7 +473,9 @@ export function ConversationView({
                             messages.map((m) => (
                                 <article key={m.id} className={`transcript-message ${m.role}`}>
                                     <strong>{m.role === 'user' ? 'Você' : friend.name}</strong>
-                                    <p lang={conversation.language}>{m.content}</p>
+                                    <p lang={conversation.language}>
+                                        {m.id === vm.pendingReplyId ? vm.displayText : m.content}
+                                    </p>
                                     {m.role === 'assistant' && (
                                         <button
                                             className="text-button"

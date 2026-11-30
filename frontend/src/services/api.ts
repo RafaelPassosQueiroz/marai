@@ -28,6 +28,8 @@ export class ApiError extends Error {
     constructor(
         message: string,
         public status: number,
+        public retryable = false,
+        public retryAfter = 0,
     ) {
         super(message);
     }
@@ -44,23 +46,37 @@ async function request<T>(path: string, method = 'GET', data?: unknown): Promise
             signal: controller.signal,
             headers: data && !isForm ? { 'Content-Type': 'application/json' } : undefined,
             body: data ? (isForm ? data : JSON.stringify(data)) : undefined,
+        }).catch(() => {
+            const message = controller.signal.aborted
+                ? 'A solicitação demorou demais. Tente novamente.'
+                : 'Não foi possível conectar. Confira se o Marai está em execução e tente novamente.';
+            throw new ApiError(message, 0, true);
         });
-        const payload = await response.json();
+        let payload: { detail?: unknown } | null = null;
+        try {
+            payload = await response.json();
+        } catch {
+            if (response.ok) {
+                throw new ApiError('A resposta do Marai chegou incompleta. Tente novamente.', response.status, true);
+            }
+        }
         if (!response.ok) {
-            const detail =
-                typeof payload.detail === 'string'
-                    ? payload.detail
-                    : 'Confira os campos e tente novamente.';
             if (response.status === 401 && !path.startsWith('/auth/'))
                 window.dispatchEvent(new Event('marai:unauthorized'));
-            throw new ApiError(detail, response.status);
+            const detail = typeof payload?.detail === 'string' ? payload.detail : '';
+            const retryable = !detail && [500, 502, 503, 504, 520, 521, 522, 523, 524].includes(response.status);
+            const retryAfter = response.status === 409 ? Number(response.headers.get('Retry-After')) : 0;
+            const fallback = response.status >= 500
+                ? 'O servidor não conseguiu concluir a solicitação. Tente novamente.'
+                : 'Confira os campos e tente novamente.';
+            throw new ApiError(
+                detail || fallback,
+                response.status,
+                retryable,
+                Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 0,
+            );
         }
         return payload as T;
-    } catch (error) {
-        if (error instanceof ApiError) throw error;
-        throw new Error(
-            'Não foi possível conectar. Confira se o Marai está em execução e tente novamente.',
-        );
     } finally {
         clearTimeout(timer);
     }

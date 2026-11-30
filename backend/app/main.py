@@ -20,6 +20,7 @@ if not IS_WORKER:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
         allow_headers=["Content-Type"],
+        expose_headers=["Retry-After"],
     )
 # Only OAuth state uses this signed cookie. Persistent login uses revocable server-side sessions.
 oauth_state_secret = settings.oauth_state_secret
