@@ -24,7 +24,7 @@ export interface TranslationResult {
     translated_text: string;
     source: TranslationLanguage;
     target: TranslationLanguage;
-    provider: 'MyMemory';
+    provider: 'DeepL';
 }
 export const translationTarget = (language: Language): TranslationLanguage =>
     language === 'pt' ? 'pt-BR' : language;

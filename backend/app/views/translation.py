@@ -18,6 +18,6 @@ class TranslationInput(BaseModel):
 async def translation(data: TranslationInput, user: User = Depends(current_user)):
     rate_limit(f"translation:{user.id}", 20, 60)
     try:
-        return await translate(data.text, data.source, data.target)
+        return await translate(data.text, data.source, data.target, user_id=user.id)
     except TranslationError as error:
         raise HTTPException(error.status, str(error)) from None

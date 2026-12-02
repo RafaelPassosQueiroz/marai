@@ -11,7 +11,7 @@ vi.mock('../services/api', () => ({ api: { translate: vi.fn() } }));
 let root: Root;
 let vm: ReturnType<typeof useTranslationViewModel>;
 let language: Language;
-const translated: TranslationResult = { translated_text: 'Bonjour', source: 'pt-BR', target: 'fr', provider: 'MyMemory' };
+const translated: TranslationResult = { translated_text: 'Bonjour', source: 'pt-BR', target: 'fr', provider: 'DeepL' };
 function Harness() { vm = useTranslationViewModel(language); return null; }
 
 beforeEach(async () => {
@@ -71,10 +71,10 @@ it('copies the result and supports manual copying if clipboard permission is den
 });
 
 it('shows a provider error and does not retry automatically', async () => {
-    vi.mocked(api.translate).mockRejectedValueOnce(new Error('Limite diário atingido.'));
+    vi.mocked(api.translate).mockRejectedValueOnce(new Error('A cota gratuita do DeepL foi esgotada.'));
     await act(async () => { vm.updateText('olá'); });
     await act(async () => { await vm.translate(); });
-    expect(vm.error).toContain('Limite diário');
+    expect(vm.error).toContain('A cota gratuita do DeepL foi esgotada.');
     expect(vm.busy).toBe(false);
     expect(vm.result).toBeNull();
     expect(api.translate).toHaveBeenCalledTimes(1);
@@ -96,6 +96,8 @@ it('ignores a stale translation after switching conversation language', async ()
 it('blocks duplicate submits and rejects equal languages', async () => {
     await act(async () => { vm.updateText('olá'); });
     await act(async () => { await Promise.all([vm.translate(), vm.translate()]); });
+    expect(api.translate).toHaveBeenCalledTimes(1);
+    await act(async () => { await vm.translate(); });
     expect(api.translate).toHaveBeenCalledTimes(1);
     await act(async () => { vm.updateSource('fr'); });
     expect(vm.invalid).toBe(true);
