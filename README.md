@@ -66,7 +66,7 @@ O projeto tem foco na **prática natural de conversação**: não oferece pontua
 | Frontend | React 19, TypeScript, Vite, CSS, SVG, Lucide React |
 | Backend | Python 3.12+, FastAPI, Uvicorn, Pydantic |
 | Banco de dados | PostgreSQL, SQLAlchemy, Alembic |
-| Autenticação | Argon2id, cookies de sessão HttpOnly e OAuth Google opcional |
+| Autenticação | Argon2id, cookies de sessão HttpOnly, OAuth Google opcional e códigos por e-mail via Brevo |
 | IA conversacional | Google Gemini, com Groq como alternativa |
 | Reconhecimento de voz | Whisper via Groq |
 | Síntese de voz | Edge TTS e Gemini TTS opcional |
@@ -116,6 +116,15 @@ Edite o `.env` e informe suas próprias credenciais `GEMINI_API_KEY` e `GROQ_API
 O backend utiliza a porta **8001**, o PostgreSQL local utiliza **5433**, e o servidor de desenvolvimento Vite utiliza **5173**. Para encerrar a aplicação, pressione `Ctrl+C` na janela do servidor.
 
 **Banco remoto:** é possível utilizar PostgreSQL no **Aiven** em vez do container local, mediante configuração segura de `DATABASE_URL` e TLS. O repositório também inclui o script `Migrar para Aiven.cmd`; consulte o README anterior no histórico Git para as instruções detalhadas de migração antes de executá-lo.
+
+### E-mails de autenticação com Brevo Free
+
+1. Em **Settings → Senders, Domains, IPs → Senders**, adicione o remetente e verifique a caixa de entrada. O Brevo permite verificar um endereço pessoal e pode substituí-lo temporariamente no campo **From** ao enviar. Confirme que a conta está habilitada para e-mail transacional. [Verificar remetente](https://help.brevo.com/hc/en-us/articles/208836149-Create-a-new-sender-From-name-and-From-email) · [Endereço exibido ao destinatário](https://help.brevo.com/hc/en-us/articles/14925263522578-Comply-with-Gmail-Yahoo-and-Microsoft-s-requirements-for-email-senders)
+2. Crie uma chave de API no Brevo. No `.env` do backend local ou em **Workers & Pages → seu Worker → Settings → Variables and Secrets**, configure `BREVO_API_KEY`, `BREVO_FROM_EMAIL` e `BREVO_FROM_NAME`. No Worker, registre `BREVO_API_KEY` e `AUTH_CODE_SECRET` como **Secret**. Preserve os valores de remetente entre publicações, configurando-os como segredos ou variáveis gerenciadas pelo Wrangler. [API de e-mails do Brevo](https://developers.brevo.com/docs/send-a-transactional-email) · [Segredos na Cloudflare](https://developers.cloudflare.com/workers/configuration/secrets/)
+3. Gere `AUTH_CODE_SECRET` com `python -c "import secrets; print(secrets.token_hex(32))"` e mantenha o mesmo valor em todas as instâncias que usam o mesmo banco. Uma rotação invalida códigos pendentes. `AUTH_PUBLIC_URL` deixou de ser necessário para os e-mails.
+4. Antes de colocar esta versão em uso, faça backup e aplique `python -m alembic -c backend/alembic.ini upgrade head` pela conexão direta `DATABASE_URL` do ambiente de destino. A revisão `003` invalida os links pendentes e preserva usuários, sessões e conversas.
+
+Os e-mails contêm apenas o código de seis dígitos, sem links de autenticação. Cada código vale por 10 minutos, aceita cinco tentativas e é desativado ao ser usado ou substituído. O Marai limita cada fluxo a um envio por conta a cada 60 segundos e todos os fluxos juntos a 120 envios por janela móvel de 24 horas. A cota do Brevo Free é de 300 por dia. Se outras aplicações consumirem essa mesma cota ou houver atraso de entrega, uma mensagem pode chegar tarde. O código continua expirando no prazo original. [Limites do plano Free](https://help.brevo.com/hc/en-us/articles/208580669-FAQs-What-are-the-limits-of-the-Free-plan)
 
 ### 🧪 Testes
 
@@ -186,7 +195,7 @@ Marai emphasizes **open-ended conversation practice**, not grading, tests, or au
 | Frontend | React 19, TypeScript, Vite, CSS, SVG, Lucide React |
 | Backend | Python 3.12+, FastAPI, Uvicorn, Pydantic |
 | Database | PostgreSQL, SQLAlchemy, Alembic |
-| Authentication | Argon2id, HttpOnly session cookies, optional Google OAuth |
+| Authentication | Argon2id, HttpOnly session cookies, optional Google OAuth, email codes via Brevo |
 | Conversational AI | Google Gemini with Groq fallback |
 | Speech-to-text | Whisper via Groq |
 | Text-to-speech | Edge TTS, optional Gemini TTS |
@@ -221,6 +230,14 @@ Add your own `GEMINI_API_KEY` and `GROQ_API_KEY` to `.env`. AI and speech featur
 The backend runs on port **8001**, local PostgreSQL on **5433**, and the Vite development server on **5173**. Use `Ctrl+C` to stop the server.
 
 **Remote database:** PostgreSQL on **Aiven** is also supported by configuring `DATABASE_URL` and TLS correctly. The repository includes `Migrar para Aiven.cmd`; refer to the earlier README in Git history for detailed migration notes before using the script.
+
+### Authentication emails with Brevo Free
+
+1. Verify the sender address in Brevo and activate transactional email for the account. Brevo can verify a personal mailbox and may replace its visible address when sending. [Sender verification](https://help.brevo.com/hc/en-us/articles/208836149-Create-a-new-sender-From-name-and-From-email) · [Sender address replacement](https://help.brevo.com/hc/en-us/articles/14925263522578-Comply-with-Gmail-Yahoo-and-Microsoft-s-requirements-for-email-senders)
+2. Set `BREVO_API_KEY`, `BREVO_FROM_EMAIL`, `BREVO_FROM_NAME` and `AUTH_CODE_SECRET` in the local backend `.env` or in the Worker's environment. Generate the code secret with `python -c "import secrets; print(secrets.token_hex(32))"`. Store the API key and code secret as Worker secrets and share the code secret across instances that use the same database. Email delivery no longer uses `AUTH_PUBLIC_URL`. [Brevo email API](https://developers.brevo.com/docs/send-a-transactional-email) · [Cloudflare secrets](https://developers.cloudflare.com/workers/configuration/secrets/)
+3. Back up the target database and run `python -m alembic -c backend/alembic.ini upgrade head` over the direct `DATABASE_URL` connection. Revision `003` retires outstanding email links and preserves users, sessions, and conversations.
+
+Authentication emails use six-digit codes valid for 10 minutes with five attempts. Marai allows one email per account and purpose every 60 seconds, and 120 emails across all accounts in any 24-hour period. The Brevo Free allowance is 300 per day. Other senders on the same Brevo account consume that allowance, and delayed delivery does not extend code validity. [Free plan limits](https://help.brevo.com/hc/en-us/articles/208580669-FAQs-What-are-the-limits-of-the-Free-plan)
 
 ### 🧪 Running tests
 

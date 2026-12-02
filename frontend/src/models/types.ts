@@ -92,6 +92,7 @@ export interface User {
     id: string;
     name: string;
     email: string;
+    email_verified: boolean;
 }
 export interface Config {
     google_enabled: boolean;

@@ -95,31 +95,36 @@ def rate_limit(key: str, limit=30, seconds=60):
 
 
 @inline_on_workers
-def current_user(request: Request, db: DBSession = Depends(get_db)):
+def session_user(request: Request, db: DBSession = Depends(get_db)):
     raw = request.cookies.get(COOKIE, "")
-    token_hash = hashlib.sha256(raw.encode()).hexdigest()
-    if IS_WORKER:
-        # Use the database clock for expiry. Hyperdrive treats queries with
-        # NOW() as uncacheable, so a revoked session cannot survive in its cache.
-        row = db.execute(
-            select(Session, func.now()).where(Session.token_hash == token_hash)
-        ).one_or_none()
-        session, current_time = row or (None, None)
-    else:
-        session = db.get(Session, token_hash)
-        current_time = datetime.now(timezone.utc)
-    if not session:
+    if not raw:
         raise HTTPException(401, "Entre na sua conta para continuar.")
+    token_hash = hashlib.sha256(raw.encode()).hexdigest()
+    # NOW() keeps session and verification reads out of the Hyperdrive cache.
+    row = db.execute(
+        select(Session, User, func.now())
+        .join(User, User.id == Session.user_id)
+        .where(Session.token_hash == token_hash)
+    ).one_or_none()
+    if row is None:
+        raise HTTPException(401, "Entre na sua conta para continuar.")
+    session, user, current_time = row
     expiry = session.expires_at
     if expiry.tzinfo is None:
         expiry = expiry.replace(tzinfo=timezone.utc)
-    if expiry < current_time:
+    if current_time.tzinfo is None:
+        current_time = current_time.replace(tzinfo=timezone.utc)
+    if expiry <= current_time:
         db.delete(session)
         db.commit()
         raise HTTPException(401, "Sua sessão expirou. Entre novamente.")
-    user = db.get(User, session.user_id)
-    if not user:
-        raise HTTPException(401, "Conta não encontrada.")
+    return user
+
+
+@inline_on_workers
+def current_user(user: User = Depends(session_user)):
+    if not user.email_verified:
+        raise HTTPException(403, "Confirme seu e-mail para acessar o Marai.")
     return user
 
 

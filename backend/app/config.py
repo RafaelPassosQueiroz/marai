@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     google_client_secret: str = ""
     google_redirect_uri: str = "http://localhost:8001/api/auth/google/callback"
     oauth_state_secret: str = ""
+    auth_code_secret: str = ""
+    brevo_api_key: str = ""
+    brevo_from_email: str = ""
+    brevo_from_name: str = "Marai"
     mymemory_email: EmailStr | None = None
 
     @field_validator("mymemory_email", mode="before")

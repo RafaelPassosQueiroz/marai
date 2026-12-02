@@ -13,6 +13,15 @@ export function useAppViewModel() {
     const [page, setPage] = useState<'home' | 'editor' | 'conversation'>('home');
     const [editing, setEditing] = useState<Character | null>(null);
 
+    const clearSession = useCallback(() => {
+        setUser(null);
+        setConversation(null);
+        setConversations([]);
+        setCharacters([]);
+        setEditing(null);
+        setPage('home');
+    }, []);
+
     const refresh = useCallback(async () => {
         const [history, friends] = await Promise.all([api.conversations(), api.characters()]);
         setConversations(history);
@@ -36,20 +45,15 @@ export function useAppViewModel() {
             })
             .catch((error) => mounted && setError(error.message))
             .finally(() => mounted && setLoading(false));
-        const unauthorized = () => {
-            setUser(null);
-            setConversation(null);
-            setPage('home');
-        };
-        window.addEventListener('marai:unauthorized', unauthorized);
+        window.addEventListener('marai:unauthorized', clearSession);
         return () => {
             mounted = false;
-            window.removeEventListener('marai:unauthorized', unauthorized);
+            window.removeEventListener('marai:unauthorized', clearSession);
         };
-    }, []);
+    }, [clearSession]);
 
     useEffect(() => {
-        if (user) refresh().catch((error) => setError(error.message));
+        if (user?.email_verified) refresh().catch((error) => setError(error.message));
     }, [user, refresh]);
 
     async function openConversation(id: string) {
@@ -93,11 +97,7 @@ export function useAppViewModel() {
     async function logout() {
         try {
             await api.logout();
-            setUser(null);
-            setConversation(null);
-            setConversations([]);
-            setCharacters([]);
-            setPage('home');
+            clearSession();
         } catch (error) {
             setError((error as Error).message);
         }
@@ -106,6 +106,7 @@ export function useAppViewModel() {
     return {
         user,
         setUser,
+        clearSession,
         config,
         loading,
         error,
