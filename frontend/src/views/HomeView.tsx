@@ -2,15 +2,54 @@ import {
     ArrowRight,
     ArrowUpRight,
     Clock3,
+    Copy,
     Globe2,
     MessageCircle,
+    PiggyBank,
     Plus,
     Sparkles,
 } from 'lucide-react';
+import { useState } from 'react';
 import type { Character, Conversation, User } from '../models/types';
 import { defaultCharacter, languages } from '../models/catalog';
 import { Scene } from '../components/Scene';
 import { Avatar } from '../components/Avatar';
+import { Modal } from '../components/Modal';
+
+const PIX_KEY = '49258894863';
+
+function ContributionModal({ onClose }: { onClose: () => void }) {
+    const [feedback, setFeedback] = useState('');
+
+    async function copyPixKey() {
+        try {
+            await navigator.clipboard.writeText(PIX_KEY);
+            setFeedback('Chave Pix copiada!');
+        } catch {
+            setFeedback('Não consegui copiar. Selecione a chave Pix para copiar manualmente.');
+        }
+    }
+
+    return (
+        <Modal title="Apoie o Marai" onClose={onClose}>
+            <p className="contribution-message">
+                O Marai nasceu para tornar o aprendizado de idiomas mais leve, acessível e natural.
+                Se você gosta do projeto e deseja contribuir para que ele continue crescendo e
+                permanecendo gratuito, qualquer ajuda será muito bem-vinda!
+            </p>
+            <label className="contribution-key">
+                Chave Pix
+                <input type="text" value={PIX_KEY} readOnly />
+            </label>
+            <div>
+                <button type="button" className="button primary full" onClick={copyPixKey}>
+                    <Copy size={16} aria-hidden="true" /> Copiar chave Pix
+                </button>
+                <p className="contribution-feedback" role="status">{feedback}</p>
+            </div>
+        </Modal>
+    );
+}
 
 export function HomeView({
     user,
@@ -24,6 +63,7 @@ export function HomeView({
     onNew: (character?: Character) => void;
     onOpen: (id: string) => void;
 }) {
+    const [contributionOpen, setContributionOpen] = useState(false);
     const latest = conversations[0];
     return (
         <main className="home-page">
@@ -35,8 +75,20 @@ export function HomeView({
                     </h1>
                     <p>Que tal uma boa conversa hoje?</p>
                 </div>
-                <div className="today-pill">
-                    <span className="little-dot" /> No seu ritmo. Do seu jeito.
+                <div className="home-header-actions">
+                    <div className="today-pill">
+                        <span className="little-dot" /> No seu ritmo. Do seu jeito.
+                    </div>
+                    <button
+                        type="button"
+                        className="icon-button contribution-trigger"
+                        aria-label="Cofrinho"
+                        aria-haspopup="dialog"
+                        onClick={() => setContributionOpen(true)}
+                    >
+                        <PiggyBank size={22} strokeWidth={1.8} aria-hidden="true" />
+                        <span className="contribution-tooltip" aria-hidden="true">Cofrinho</span>
+                    </button>
                 </div>
             </header>
             <section className="home-hero">
@@ -146,6 +198,7 @@ export function HomeView({
                     marai <span className="green">✳</span>
                 </span>
             </footer>
+            {contributionOpen && <ContributionModal onClose={() => setContributionOpen(false)} />}
         </main>
     );
 }
