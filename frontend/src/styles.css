@@ -1001,12 +1001,20 @@ em {
 }
 .contribution-trigger {
     position: relative;
-    width: 44px;
-    height: 44px;
-    border-radius: 14px;
-    color: #47766d;
-    background: var(--mint);
-    border: 1px solid var(--line);
+    width: 52px;
+    height: 52px;
+    border-radius: 16px;
+    color: #963b60;
+    background: #fce8ef;
+    border: 1px solid #efbfd1;
+    box-shadow: 0 3px 8px #963b601c;
+}
+.contribution-trigger > svg {
+    fill: #f5aac5;
+}
+.contribution-trigger:hover:not(:disabled) {
+    background: #f9dce7;
+    border-color: #e4a1bb;
 }
 .contribution-tooltip {
     position: absolute;
