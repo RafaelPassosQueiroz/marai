@@ -51,7 +51,7 @@ export default function App() {
                 <p>Preparando boas conversas…</p>
             </div>
         );
-    if (!vm.user)
+    if (!vm.user?.email_verified)
         return (
             <>
                 {vm.error && (
@@ -60,7 +60,13 @@ export default function App() {
                         <button onClick={() => location.reload()}>Tentar novamente</button>
                     </div>
                 )}
-                <AuthView onLogin={vm.setUser} config={vm.config} />
+                <AuthView
+                    user={vm.user}
+                    config={vm.config}
+                    onLogin={vm.setUser}
+                    onLogout={vm.logout}
+                    onPasswordReset={vm.clearSession}
+                />
             </>
         );
     return (

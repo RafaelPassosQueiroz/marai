@@ -80,6 +80,7 @@ class Default(WorkerEntrypoint):
 
         async def worker_app(scope, receive, send):
             if scope["type"] == "http":
+                scope["marai_context"] = self.ctx
                 scope["headers"] = [
                     (name, value) for name, value in scope["headers"] if name != b"host"
                 ] + [(b"host", host)]

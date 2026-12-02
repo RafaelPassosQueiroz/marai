@@ -6,7 +6,7 @@
   "compatibility_date": "2026-11-25",
   "compatibility_flags": ["python_workers"],
   "vars": {
-    "TTS_PROVIDER": "gemini"
+    "TTS_PROVIDER": "speechify"
   },
   "build": {
     "command": "node prepare-worker.mjs",

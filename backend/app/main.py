@@ -2,6 +2,8 @@
 
 import secrets
 from fastapi import FastAPI, Depends, HTTPException, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
@@ -13,6 +15,23 @@ from .database import get_db, inline_on_workers
 from .views import auth, characters, conversations, translation, voice
 
 app = FastAPI(title="Marai", version="1.0.0")
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith("/api/auth/"):
+        field = exc.errors()[0]["loc"][-1]
+        detail = {
+            "email": "Informe um e-mail válido.",
+            "name": "Informe seu nome com até 80 caracteres.",
+            "password": "A senha deve ter entre 10 e 128 caracteres.",
+            "password_confirmation": "Confirme a nova senha.",
+            "code": "Informe um código de seis dígitos.",
+        }.get(field, "Confira os campos e tente novamente.")
+        return JSONResponse({"detail": detail}, status_code=422)
+    return await request_validation_exception_handler(request, exc)
+
+
 if not IS_WORKER:
     app.add_middleware(
         CORSMiddleware,

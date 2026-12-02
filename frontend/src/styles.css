@@ -519,6 +519,13 @@ em {
 .auth-form-wrap form .primary {
     margin-top: 5px;
 }
+.auth-email-form {
+    margin-top: 24px;
+}
+.auth-forgot {
+    align-self: flex-end;
+    color: #406b54;
+}
 .divider {
     display: flex;
     align-items: center;

@@ -9,6 +9,10 @@ from sqlalchemy import (
     UniqueConstraint,
     Integer,
     Index,
+    CheckConstraint,
+    func,
+    literal_column,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from .database import Base
@@ -22,6 +26,17 @@ def uid():
     return str(uuid4())
 
 
+# Match the outer whitespace accepted by str.strip() at the API boundary.
+EMAIL_WHITESPACE = (
+    " \t\n\r\v\f\x1c\x1d\x1e\x1f\x85\xa0\u1680\u2000\u2001\u2002\u2003"
+    "\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
+
+
+def normalized_email_column(column):
+    return func.lower(func.trim(column, literal_column(f"'{EMAIL_WHITESPACE}'")))
+
+
 class User(Base):
     __tablename__ = "users"
     __table_args__ = (Index("ix_users_email", "email"),)
@@ -32,7 +47,15 @@ class User(Base):
     google_sub: Mapped[str | None] = mapped_column(
         String(255), unique=True, nullable=True
     )
+    email_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    @property
+    def email_verified(self) -> bool:
+        return self.email_verified_at is not None
+
+
+Index("uq_users_email_normalized", normalized_email_column(User.email), unique=True)
 
 
 class Session(Base):
@@ -42,6 +65,33 @@ class Session(Base):
         ForeignKey("users.id", ondelete="CASCADE"), index=True
     )
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AuthCode(Base):
+    __tablename__ = "auth_codes"
+    __table_args__ = (
+        Index("ix_auth_codes_user_purpose", "user_id", "purpose"),
+        Index(
+            "uq_auth_codes_active", "user_id", "purpose", unique=True,
+            postgresql_where=text("attempts_remaining > 0"),
+            sqlite_where=text("attempts_remaining > 0"),
+        ),
+        CheckConstraint("attempts_remaining BETWEEN 0 AND 5", name="ck_auth_codes_attempts"),
+    )
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    purpose: Mapped[str] = mapped_column(String(16))
+    code_hmac: Mapped[str] = mapped_column(String(64))
+    attempts_remaining: Mapped[int] = mapped_column(Integer)
+    issued_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AuthRateLimit(Base):
+    __tablename__ = "auth_rate_limits"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class Character(Base):

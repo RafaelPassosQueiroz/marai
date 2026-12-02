@@ -90,7 +90,14 @@ export const api = {
     login: (email: string, password: string) =>
         request<User>('/auth/login', 'POST', { email, password }),
     register: (name: string, email: string, password: string) =>
-        request<User>('/auth/register', 'POST', { name, email, password }),
+        request<User & { verification_email_sent: boolean }>('/auth/register', 'POST', {
+            name, email, password,
+        }),
+    resendVerification: () => request<{ sent: boolean }>('/auth/resend-verification', 'POST'),
+    verifyEmail: (code: string) => request<User>('/auth/verify-email', 'POST', { code }),
+    forgotPassword: (email: string) => request('/auth/forgot-password', 'POST', { email }),
+    resetPassword: (email: string, code: string, password: string, password_confirmation: string) =>
+        request('/auth/reset-password', 'POST', { email, code, password, password_confirmation }),
     logout: () => request('/auth/logout', 'POST'),
     characters: () => request<Character[]>('/characters'),
     saveCharacter: (character: Character) =>

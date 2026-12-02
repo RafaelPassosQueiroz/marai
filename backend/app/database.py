@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from contextvars import ContextVar
 from inspect import signature
 
@@ -49,9 +50,10 @@ SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 
 if IS_WORKER:
-    async def get_db(request: Request):
+    @contextmanager
+    def database_session(scope):
         global engine
-        token = _hyperdrive.set(request.scope["env"].HYPERDRIVE)
+        token = _hyperdrive.set(scope["env"].HYPERDRIVE)
         try:
             request_engine = engine
             initializing = request_engine is None
@@ -72,9 +74,18 @@ if IS_WORKER:
                 yield db
         finally:
             _hyperdrive.reset(token)
+
+    async def get_db(request: Request):
+        with database_session(request.scope) as db:
+            yield db
 else:
-    def get_db():
+    @contextmanager
+    def database_session(scope=None):
         with SessionLocal() as db:
+            yield db
+
+    def get_db():
+        with database_session() as db:
             yield db
 
 

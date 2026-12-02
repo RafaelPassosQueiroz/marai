@@ -7,13 +7,31 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from app import database
+from app.config import settings
 from app.database import Base, get_db
 from app.main import app
 from app.security import buckets
+from app.views import auth
 
 
 @pytest.fixture
-def client(monkeypatch):
+def outbox(monkeypatch):
+    messages = []
+
+    async def send(sender, recipient, purpose, delivery):
+        messages.append((recipient, purpose, delivery.code))
+
+    monkeypatch.setattr(settings, "auth_code_secret", "ab" * 32)
+    monkeypatch.setattr(settings, "brevo_api_key", "test-only-key")
+    monkeypatch.setattr(settings, "brevo_from_email", "auth@example.com")
+    monkeypatch.setattr(settings, "brevo_from_name", "Marai")
+    monkeypatch.setattr(auth, "send_account_email", send)
+    return messages
+
+
+@pytest.fixture
+def client(monkeypatch, outbox):
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
@@ -24,11 +42,12 @@ def client(monkeypatch):
         with factory() as session:
             yield session
 
-    app.dependency_overrides[get_db] = db
+    monkeypatch.setitem(app.dependency_overrides, get_db, db)
+    monkeypatch.setattr(database, "SessionLocal", factory)
     buckets.clear()
     with TestClient(app) as client:
+        client.outbox = outbox
         yield client
-    app.dependency_overrides.clear()
     engine.dispose()
 
 
@@ -64,7 +83,9 @@ def register(client, email="a@example.com"):
         json={"name": "Teste", "email": email, "password": "test-password-123"},
     )
     assert response.status_code == 200, response.text
-    return response.json()
+    verified = client.post("/api/auth/verify-email", json={"code": client.outbox[-1][2]})
+    assert verified.status_code == 200, verified.text
+    return verified.json()
 
 
 def character(client):

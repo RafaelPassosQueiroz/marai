@@ -1,8 +1,8 @@
 from typing import Literal, get_args
+from email_validator import validate_email
 from pydantic import (
     BaseModel,
     Field,
-    EmailStr,
     ConfigDict,
     field_validator,
     model_validator,
@@ -174,13 +174,41 @@ class ConversationInput(BaseModel):
     scene: Scene = "park"
 
 
-class Credentials(BaseModel):
-    email: EmailStr
+def normalize_email(value: str) -> str:
+    return validate_email(value.strip().lower(), check_deliverability=False).normalized.lower()
+
+
+class EmailInput(BaseModel):
+    email: str = Field(max_length=320, json_schema_extra={"format": "email"})
+
+    @field_validator("email")
+    @classmethod
+    def canonical_email(cls, value: str) -> str:
+        return normalize_email(value)
+
+
+class Credentials(EmailInput):
     password: str = Field(min_length=10, max_length=128)
 
 
 class Registration(Credentials):
     name: str = Field(min_length=1, max_length=80)
+
+    @field_validator("name")
+    @classmethod
+    def nonblank_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Informe seu nome.")
+        return value.strip()
+
+
+class AuthCodeInput(BaseModel):
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class PasswordResetInput(EmailInput, AuthCodeInput):
+    password: str = Field(min_length=10, max_length=128)
+    password_confirmation: str = Field(min_length=10, max_length=128)
 
 
 class UserOutput(BaseModel):
@@ -188,6 +216,11 @@ class UserOutput(BaseModel):
     id: str
     name: str
     email: str
+    email_verified: bool
+
+
+class RegistrationOutput(UserOutput):
+    verification_email_sent: bool
 
 
 class TurnInput(BaseModel):
