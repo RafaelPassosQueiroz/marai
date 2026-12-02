@@ -63,7 +63,7 @@ export function useTranslationViewModel(language: Language) {
         clearResult();
     }
     async function translate() {
-        if (busyRef.current || invalid) return;
+        if (busyRef.current || invalid || result) return;
         busyRef.current = true;
         setBusy(true);
         setError('');

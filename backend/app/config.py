@@ -1,7 +1,6 @@
 import sys
 from pathlib import Path
 
-from pydantic import EmailStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,14 +34,7 @@ class Settings(BaseSettings):
     brevo_api_key: str = ""
     brevo_from_email: str = ""
     brevo_from_name: str = "Marai"
-    mymemory_email: EmailStr | None = None
-
-    @field_validator("mymemory_email", mode="before")
-    @classmethod
-    def optional_translation_email(cls, value):
-        if isinstance(value, str):
-            return value.strip() or None
-        return value
+    deepl_api_key: str = ""
 
 
 if IS_WORKER:

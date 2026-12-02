@@ -42,7 +42,7 @@ Cada personagem é representado por um **avatar 2D personalizável**, com aparê
 - **Seis cenários:** parque, sala acolhedora, ilha de doces, Paris, parque dos sonhos e Kyoto.
 - **Conversa por texto e voz:** gravação e prévia de áudio, transcrição de fala e respostas faladas.
 - **Controles de reprodução:** pausar, continuar e reiniciar o áudio; solicitar outra resposta ou mudar de assunto.
-- **Tradutor integrado:** consultas de palavras e frases via **MyMemory**, sem sair da conversa.
+- **Tradutor integrado:** consultas de palavras e frases via **DeepL**, sem sair da conversa.
 - **Contas e persistência:** personagens, sessões e histórico salvos no PostgreSQL.
 - **Proteções de conteúdo:** validação de entradas, respostas e perfis dos personagens.
 
@@ -70,7 +70,7 @@ O projeto tem foco na **prática natural de conversação**: não oferece pontua
 | IA conversacional | Google Gemini, com Groq como alternativa |
 | Reconhecimento de voz | Whisper via Groq |
 | Síntese de voz | Edge TTS e Gemini TTS opcional |
-| Tradução | MyMemory Translation API |
+| Tradução | DeepL API Developer |
 | Testes e ferramentas | pytest, Vitest, Docker Compose |
 
 A aplicação segue uma **arquitetura em camadas inspirada em MVVM**.
@@ -85,7 +85,7 @@ Navegador (React + TypeScript)
         /            \
  PostgreSQL      Serviços externos
  (local/Aiven)   Gemini · Groq
-                 Edge TTS · MyMemory
+                 Edge TTS · DeepL
 ```
 
 O frontend apresenta a interface; o backend processa as operações e mantém as credenciais; o banco persiste usuários, personagens e mensagens.
@@ -108,6 +108,8 @@ Copy-Item .env.example .env
 ```
 
 Edite o `.env` e informe suas próprias credenciais `GEMINI_API_KEY` e `GROQ_API_KEY`. As funcionalidades de IA e voz dependem de serviços externos e de conexão com a internet.
+
+Para habilitar o tradutor, use `DEEPL_API_KEY` com uma chave do plano gratuito DeepL API Developer. Na Cloudflare, configure a chave como Secret do Worker.
 
 **3. Inicie o Docker Desktop** e execute `Iniciar Marai.cmd`, na raiz do projeto. O iniciador prepara as dependências, compila o frontend, aplica as migrações e inicia o backend.
 
@@ -145,7 +147,7 @@ Se estiver usando npm, substitua os dois últimos comandos por `npm test` e `npm
 - Cada desenvolvedor que executar a versão local deve fornecer **suas próprias chaves de API**.
 - Áudio e mensagens são enviados aos serviços externos necessários para IA, transcrição, voz e tradução; o Marai não é inteiramente offline.
 - O login com Google requer credenciais OAuth independentes das chaves Gemini e Groq.
-- O MyMemory impõe limites de tradução definidos pelo fornecedor.
+- O DeepL API Developer tem uma cota gratuita acumulada de 1 milhão de caracteres, sem renovação. Envie apenas textos sem dados pessoais ao tradutor.
 - O projeto atualmente funciona em **ambiente local**; disponibilizá-lo publicamente exige configuração de HTTPS, autenticação, origens permitidas e limites de uso.
 
 Consulte [VALIDACAO.md](VALIDACAO.md) para resultados e limitações dos testes e [GUIA_TECNOLOGIAS_MARAI.md](GUIA_TECNOLOGIAS_MARAI.md) para uma explicação mais aprofundada da arquitetura.
@@ -175,7 +177,7 @@ Each character is represented by a **customizable 2D avatar** with a distinct ap
 - **Six environments:** park, cozy room, candy island, Paris, dream park, and Kyoto.
 - **Text and voice chat:** voice recording and preview, transcription, and spoken AI replies.
 - **Playback controls:** pause, resume, and restart audio; regenerate a reply or switch topics.
-- **Built-in translator:** word and phrase lookups using the **MyMemory** API.
+- **Built-in translator:** word and phrase lookups using the **DeepL** API.
 - **Accounts and persistence:** saved characters, sessions, and conversation histories in PostgreSQL.
 - **Content safeguards:** validation of user input, model output, and character profiles.
 
@@ -199,7 +201,7 @@ Marai emphasizes **open-ended conversation practice**, not grading, tests, or au
 | Conversational AI | Google Gemini with Groq fallback |
 | Speech-to-text | Whisper via Groq |
 | Text-to-speech | Edge TTS, optional Gemini TTS |
-| Translation | MyMemory Translation API |
+| Translation | DeepL API Developer |
 | Tests and tooling | pytest, Vitest, Docker Compose |
 
 The system follows an **MVVM-inspired layered architecture**. The React frontend handles presentation; FastAPI manages authentication, business logic, and third-party integrations; and PostgreSQL stores persistent data. API keys stay on the backend.
@@ -222,6 +224,8 @@ Copy-Item .env.example .env
 ```
 
 Add your own `GEMINI_API_KEY` and `GROQ_API_KEY` to `.env`. AI and speech features require internet access and external providers.
+
+To enable the translator, set `DEEPL_API_KEY` to a key from the free DeepL API Developer plan. On Cloudflare, configure it as a Worker secret.
 
 **3. Start Docker Desktop** and run `Iniciar Marai.cmd` from the repository root. The launcher installs dependencies, builds the frontend, runs migrations, and starts the application.
 
@@ -258,7 +262,7 @@ With npm, use `npm test` and `npm run build` instead of the pnpm commands. Autom
 - Local installations require developers to configure **their own AI API keys**.
 - AI, speech, and translation features rely on external providers; the application is not fully offline.
 - Google sign-in requires separate OAuth credentials.
-- MyMemory applies provider-side usage limits.
+- DeepL API Developer has a free lifetime quota of 1 million characters. Submit only text without personal data to the translator.
 - The application currently runs **locally**; public deployment requires additional HTTPS, origin, cookie, and rate-limiting configuration.
 
 See [VALIDACAO.md](VALIDACAO.md) for testing information and [GUIA_TECNOLOGIAS_MARAI.md](GUIA_TECNOLOGIAS_MARAI.md) for architecture details.
