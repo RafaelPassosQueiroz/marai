@@ -994,6 +994,35 @@ em {
     border-radius: 30px;
     background: #f5f7ed;
 }
+.home-header-actions {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.contribution-trigger {
+    position: relative;
+    width: 44px;
+    height: 44px;
+    border-radius: 14px;
+    color: #47766d;
+    background: var(--mint);
+    border: 1px solid var(--line);
+}
+.contribution-tooltip {
+    position: absolute;
+    top: calc(100% + 5px);
+    right: 0;
+    border-radius: 8px;
+    padding: 5px 9px;
+    background: var(--ink);
+    color: #fffefa;
+    font-size: 11px;
+    pointer-events: none;
+    visibility: hidden;
+}
+.contribution-trigger:is(:hover, :focus-visible) .contribution-tooltip {
+    visibility: visible;
+}
 .home-hero {
     min-height: 330px;
     position: relative;
@@ -2596,6 +2625,22 @@ em {
     font-size: 13px;
     color: #87977c;
     line-height: 1.8;
+}
+.modal > .contribution-message {
+    color: var(--muted);
+}
+.contribution-key input {
+    background: #f2f7eb;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+}
+.contribution-feedback {
+    min-height: 1.5em;
+    margin-top: 8px;
+    color: #47766d;
+    font-size: 12px;
+    line-height: 1.5;
+    text-align: center;
 }
 .modal-actions {
     display: flex;
