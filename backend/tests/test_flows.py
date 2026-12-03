@@ -116,12 +116,18 @@ def test_duplicate_retry_is_idempotent_and_stale_version_rejected(client, ai):
 
 
 def test_only_the_same_in_progress_turn_can_be_retried(client, ai, monkeypatch):
+    from datetime import timedelta
     from app.config import settings
-    from app.viewmodels.conversation import active_operations
+    from app.database import SessionLocal
+    from app.models import Conversation, now
 
     register(client)
     conv = conversation(client, character(client))
-    monkeypatch.setitem(active_operations, conv["id"], "pending-turn-001")
+    with SessionLocal.begin() as db:
+        record = db.get(Conversation, conv["id"])
+        record.pending_request_id = "pending-turn-001"
+        record.pending_token = "lease"
+        record.pending_until = now() + timedelta(minutes=2)
     monkeypatch.setitem(client.headers, "Origin", settings.frontend_url.rstrip("/"))
 
     pending = turn(client, conv, "pending-turn-001")

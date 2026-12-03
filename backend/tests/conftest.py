@@ -61,6 +61,12 @@ def ai(monkeypatch):
     async def safe(text, context="", direction="input"):
         return "BLOCK_THIS" in text
 
+    async def assess(text, history):
+        from app.services.safety import locally_blocked
+
+        blocked = "BLOCK_THIS" in text or locally_blocked(text)
+        return blocked, blocked
+
     async def reply(conv, messages, action, previous=""):
         calls.append(
             {
@@ -72,6 +78,7 @@ def ai(monkeypatch):
         return f"Generated answer {len(calls)}. What do you think?", "test"
 
     monkeypatch.setattr(conversation_vm, "is_blocked", safe)
+    monkeypatch.setattr(conversation_vm, "assess_reply", assess)
     monkeypatch.setattr(characters, "is_blocked", safe)
     monkeypatch.setattr(conversation_vm, "reply", reply)
     return calls

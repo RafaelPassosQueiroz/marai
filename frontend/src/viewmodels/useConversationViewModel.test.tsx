@@ -232,6 +232,7 @@ describe('conversation playback and recording drafts', () => {
             'Can we talk about music?',
             0,
             expect.any(String),
+            expect.objectContaining({ signal: expect.any(AbortSignal), interaction: expect.any(String) }),
         );
     });
     it('shows the selected replay text and ignores a retired player error on a new turn', async () => {
@@ -320,6 +321,7 @@ describe('conversation playback and recording drafts', () => {
             'I enjoy music.',
             0,
             expect.any(String),
+            expect.objectContaining({ signal: expect.any(AbortSignal), interaction: expect.any(String) }),
         );
         expect(stopTrack).toHaveBeenCalledTimes(1);
     });

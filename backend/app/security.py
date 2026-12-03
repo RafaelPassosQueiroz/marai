@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session as DBSession
 from .config import IS_WORKER, settings
 from .database import get_db, inline_on_workers
+from .diagnostics import stage
 from .models import Session, User
 
 hasher = PasswordHasher()
@@ -24,6 +25,7 @@ DUMMY_HASH = (
 )
 COOKIE = "marai_session"
 buckets = defaultdict(deque)
+next_bucket_sweep = 0.0
 
 
 def _verify_serial_argon2(encoded_hash: str, password: str, params: Parameters) -> bool:
@@ -77,8 +79,10 @@ def client_ip(request: Request) -> str:
 
 
 def rate_limit(key: str, limit=30, seconds=60):
+    global next_bucket_sweep
     clock = monotonic()
-    if len(buckets) > 10000:
+    if len(buckets) > 10000 and clock >= next_bucket_sweep:
+        next_bucket_sweep = clock + 60
         for old_key in list(buckets):
             if not buckets[old_key] or clock - buckets[old_key][-1] > 3600:
                 del buckets[old_key]
@@ -101,11 +105,12 @@ def session_user(request: Request, db: DBSession = Depends(get_db)):
         raise HTTPException(401, "Entre na sua conta para continuar.")
     token_hash = hashlib.sha256(raw.encode()).hexdigest()
     # NOW() keeps session and verification reads out of the Hyperdrive cache.
-    row = db.execute(
-        select(Session, User, func.now())
-        .join(User, User.id == Session.user_id)
-        .where(Session.token_hash == token_hash)
-    ).one_or_none()
+    with stage("authentication"):
+        row = db.execute(
+            select(Session, User, func.now())
+            .join(User, User.id == Session.user_id)
+            .where(Session.token_hash == token_hash)
+        ).one_or_none()
     if row is None:
         raise HTTPException(401, "Entre na sua conta para continuar.")
     session, user, current_time = row
@@ -118,6 +123,7 @@ def session_user(request: Request, db: DBSession = Depends(get_db)):
         db.delete(session)
         db.commit()
         raise HTTPException(401, "Sua sessão expirou. Entre novamente.")
+    request.state.session_token_hash = token_hash
     return user
 
 

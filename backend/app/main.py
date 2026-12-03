@@ -7,11 +7,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import MutableHeaders
 from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session as DBSession
 from .config import BODY_OVERHEAD_BYTES, IS_WORKER, ROOT, settings
 from .database import get_db, inline_on_workers
+from .diagnostics import DiagnosticsMiddleware
 from .views import auth, characters, conversations, translation, voice
 
 app = FastAPI(title="Marai", version="1.0.0")
@@ -38,7 +40,7 @@ if not IS_WORKER:
         allow_origins=[settings.frontend_url.rstrip("/")],
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "X-Marai-Interaction"],
         expose_headers=["Retry-After"],
     )
 # Only OAuth state uses this signed cookie. Persistent login uses revocable server-side sessions.
@@ -59,30 +61,44 @@ if oauth_state_secret:
     )
 
 
-@app.middleware("http")
-async def request_safety(request: Request, call_next):
-    if request.method in ("POST", "PUT", "PATCH", "DELETE"):
-        origin = request.headers.get("origin")
-        allowed_origins = {str(request.base_url).rstrip("/")}
-        if not IS_WORKER:
-            allowed_origins.add(settings.frontend_url.rstrip("/"))
-        if origin and origin not in allowed_origins:
-            return JSONResponse(
-                {"detail": "Origem da solicitação não permitida."}, status_code=403
-            )
-        size = request.headers.get("content-length")
-        if size and int(size) > settings.max_audio_bytes + BODY_OVERHEAD_BYTES:
-            return JSONResponse({"detail": "Arquivo muito grande."}, status_code=413)
-    response = await call_next(request)
-    response.headers["X-Content-Type-Options"] = "nosniff"
-    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    response.headers["Permissions-Policy"] = (
-        "camera=(), geolocation=(), microphone=(self)"
-    )
-    response.headers["X-Frame-Options"] = "DENY"
-    if request.url.path.startswith("/api"):
-        response.headers["Cache-Control"] = "no-store"
-    return response
+class RequestSafetyMiddleware:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        async def secure_response(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["X-Content-Type-Options"] = "nosniff"
+                headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+                headers["Permissions-Policy"] = "camera=(), geolocation=(), microphone=(self)"
+                headers["X-Frame-Options"] = "DENY"
+                if scope["path"].startswith("/api"):
+                    headers["Cache-Control"] = "no-store"
+            await send(message)
+
+        if scope["method"] in ("POST", "PUT", "PATCH", "DELETE"):
+            request = Request(scope)
+            origin = request.headers.get("origin")
+            if origin:
+                allowed = {str(request.base_url).rstrip("/")}
+                if not IS_WORKER:
+                    allowed.add(settings.frontend_url.rstrip("/"))
+                if origin not in allowed:
+                    response = JSONResponse({"detail": "Origem da solicitação não permitida."}, status_code=403)
+                    return await response(scope, receive, secure_response)
+            size = request.headers.get("content-length")
+            if size and (not size.isdecimal() or int(size) > settings.max_audio_bytes + BODY_OVERHEAD_BYTES):
+                response = JSONResponse({"detail": "Arquivo muito grande."}, status_code=413)
+                return await response(scope, receive, secure_response)
+        await self.app(scope, receive, secure_response)
+
+
+app.add_middleware(RequestSafetyMiddleware)
+app.add_middleware(DiagnosticsMiddleware)
 
 
 @app.get("/api/health")

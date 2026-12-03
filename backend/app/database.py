@@ -8,6 +8,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.pool import NullPool
 from .config import IS_WORKER, settings
+from .diagnostics import stage, track_database
 
 
 class Base(DeclarativeBase):
@@ -21,31 +22,37 @@ if IS_WORKER:
 
     def connect_hyperdrive():
         binding = _hyperdrive.get()
-        return connect(
-            host=binding.host,
-            port=int(binding.port),
-            user=binding.user,
-            password=binding.password,
-            database=binding.database,
-            ssl_context=False,
-            timeout=10,
-        )
+        with stage("db_connect"):
+            return connect(
+                host=binding.host,
+                port=int(binding.port),
+                user=binding.user,
+                password=binding.password,
+                database=binding.database,
+                ssl_context=False,
+                timeout=10,
+            )
 
     def create_worker_engine():
         # Sockets stay in the request that opened them. Hyperdrive pools
         # the separate TLS connections to Aiven.
-        return create_engine(
+        worker_engine = create_engine(
             "postgresql+pg8000://",
             creator=connect_hyperdrive,
             poolclass=NullPool,
             hide_parameters=True,
         )
+        if settings.diagnostics_sample_percent:
+            track_database(worker_engine)
+        return worker_engine
 
     engine = None
 else:
     from .database_engine import create_database_engine
 
     engine = create_database_engine(settings.database_url)
+    if settings.diagnostics_sample_percent:
+        track_database(engine)
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 
 
