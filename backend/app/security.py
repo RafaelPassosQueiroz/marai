@@ -98,12 +98,16 @@ def rate_limit(key: str, limit=30, seconds=60):
     queue.append(clock)
 
 
-@inline_on_workers
-def session_user(request: Request, db: DBSession = Depends(get_db)):
+def session_digest(request: Request) -> str:
     raw = request.cookies.get(COOKIE, "")
     if not raw:
         raise HTTPException(401, "Entre na sua conta para continuar.")
-    token_hash = hashlib.sha256(raw.encode()).hexdigest()
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+@inline_on_workers
+def session_user(request: Request, db: DBSession = Depends(get_db)):
+    token_hash = session_digest(request)
     # NOW() keeps session and verification reads out of the Hyperdrive cache.
     with stage("authentication"):
         row = db.execute(

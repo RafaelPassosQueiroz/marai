@@ -16,7 +16,7 @@ import { Scene } from '../components/Scene';
 import { Avatar } from '../components/Avatar';
 import { Modal } from '../components/Modal';
 
-const PIX_KEY = '49258894863';
+const PIX_KEY = 'rafaelpassosdequeiroz@gmail.com';
 
 function ContributionModal({ onClose }: { onClose: () => void }) {
     const [feedback, setFeedback] = useState('');

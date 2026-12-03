@@ -1,8 +1,8 @@
 import json
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import update
 from sqlalchemy.orm import Session as DBSession
-from ..database import get_db, inline_on_workers
+from ..database import get_db
 from ..models import User, Character, uid
 from ..schemas import CharacterInput, Persona, SurpriseInput, TRAITS, INTERESTS
 from ..services.dialogue import LANGUAGES
@@ -10,21 +10,14 @@ from ..security import current_user, rate_limit
 from ..services.providers import provider_session, providers
 from ..services.safety import is_blocked, profile_text, profile_approval, REFUSALS
 from ..repositories import own_character, character_data
+from ..session_reads import read_characters
 
 router = APIRouter()
 
 
 @router.get("/api/characters")
-@inline_on_workers
-def characters(user: User = Depends(current_user), db: DBSession = Depends(get_db)):
-    return [
-        character_data(c)
-        for c in db.scalars(
-            select(Character)
-            .where(Character.user_id == user.id)
-            .order_by(Character.created_at.desc())
-        )
-    ]
+async def characters(items=Depends(read_characters)) -> list[dict]:
+    return items
 
 
 async def validate_persona(data):

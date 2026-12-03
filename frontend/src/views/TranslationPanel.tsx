@@ -56,8 +56,6 @@ export function TranslationPanel({ vm, onClose }: { vm: TranslationViewModel; on
                 </div>
                 <p lang={vm.target} dir="auto">{vm.result.translated_text}</p>
             </section>}
-            <p className="translator-note">Tradução por DeepL · Cota gratuita de 1 milhão de caracteres, sem renovação.<br />
-                Envie apenas textos sem dados pessoais. As consultas ficam fora do histórico da conversa.</p>
         </aside>
     );
 }

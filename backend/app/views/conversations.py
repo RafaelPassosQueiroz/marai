@@ -1,10 +1,10 @@
 from fastapi import APIRouter, Depends, Query, Request
-from sqlalchemy import select
 from sqlalchemy.orm import Session as DBSession
 from ..database import get_db, inline_on_workers
 from ..models import User, Conversation
 from ..schemas import ConversationInput, TurnInput, RenameInput
 from ..security import current_user
+from ..session_reads import read_conversations
 from ..repositories import (
     own_character,
     own_conversation,
@@ -19,16 +19,8 @@ router = APIRouter()
 
 
 @router.get("/api/conversations")
-@inline_on_workers
-def conversations(user: User = Depends(current_user), db: DBSession = Depends(get_db)):
-    return [
-        conversation_data(c, False)
-        for c in db.scalars(
-            select(Conversation)
-            .where(Conversation.user_id == user.id)
-            .order_by(Conversation.updated_at.desc())
-        )
-    ]
+async def conversations(items=Depends(read_conversations)) -> list[dict]:
+    return items
 
 
 @router.post("/api/conversations")
