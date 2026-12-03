@@ -36,6 +36,11 @@ version = "1.5.1"
 wheels = [{ url = "https://files.pythonhosted.org/packages/c9/7f/09065fd9e27da0eda08b4d6897f1c13535066174cc023af248fc2a8d5e5a/asn1crypto-1.5.1-py2.py3-none-any.whl", upload-time = 2022-03-15T14:46:51Z, size = 105045, hashes = { sha256 = "db4e40728b728508912cbb3d44f19ce188f218e9eba635821bb4b68564f8fd67" } }]
 
 [[packages]]
+name = "asyncpg"
+version = "0.31.0"
+wheels = [{ url = "https://cdn.jsdelivr.net/pyodide/v314.0.7/full/asyncpg-0.31.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl", hashes = { sha256 = "32b4a4ea601ac68af6e8b78de2252e4bcf6c17101607556f63d034c642e8455b" } }]
+
+[[packages]]
 name = "authlib"
 version = "1.9.10"
 wheels = [{ url = "https://files.pythonhosted.org/packages/b9/93/a93953ac475b32552eed564d40632ff0ce1db4241a52d9cdcb16ae0480b7/authlib-1.9.10-py2.py3-none-any.whl", upload-time = 2026-11-20T09:31:57Z, size = 267693, hashes = { sha256 = "c62d10e1b23945c6d4c578a16170bfefe4879bd23d4be62edea494993dce70aa" } }]

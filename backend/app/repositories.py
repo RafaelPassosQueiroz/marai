@@ -115,8 +115,8 @@ def conversation_data(conv, include_messages=True, *, messages=None):
         "language": conv.language,
         "level": conv.level,
         "scene": conv.scene,
-        "created_at": utc(conv.created_at),
-        "updated_at": utc(conv.updated_at),
+        "created_at": utc(conv.created_at).isoformat(),
+        "updated_at": utc(conv.updated_at).isoformat(),
         "version": conv.version,
         "voice_version": VOICE_VERSION,
     }

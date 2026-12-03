@@ -1,14 +1,14 @@
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from inspect import signature
 
 from fastapi import HTTPException, Request
 from sqlalchemy import create_engine
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 from sqlalchemy.pool import NullPool
 from .config import IS_WORKER, settings
-from .diagnostics import stage, track_database
+from .diagnostics import count, stage, track_database
 
 
 class Base(DeclarativeBase):
@@ -16,9 +16,14 @@ class Base(DeclarativeBase):
 
 
 if IS_WORKER:
+    import asyncio
+    from time import monotonic
+
     from pg8000.dbapi import connect
 
     _hyperdrive = ContextVar("marai_hyperdrive")
+    _bootstrap_until = 0.0
+    _connect_timeout = 10
 
     def connect_hyperdrive():
         binding = _hyperdrive.get()
@@ -30,7 +35,7 @@ if IS_WORKER:
                 password=binding.password,
                 database=binding.database,
                 ssl_context=False,
-                timeout=10,
+                timeout=_connect_timeout,
             )
 
     def create_worker_engine():
@@ -65,8 +70,7 @@ if IS_WORKER:
             request_engine = engine
             initializing = request_engine is None
             if initializing:
-                # Concurrent cold requests initialize independently. Waiting on
-                # another request's I/O via a shared lock can hang in workerd.
+                # Publish the dialect only after its first successful checkout.
                 request_engine = create_worker_engine()
             with SessionLocal(bind=request_engine) as db:
                 if initializing:
@@ -79,11 +83,40 @@ if IS_WORKER:
                     if engine is None:
                         engine = request_engine
                 yield db
+        except DBAPIError as exc:
+            # A warm disconnect can occur during a query, COMMIT or cleanup.
+            # Its commit outcome may be unknown. Never replay ORM operations here.
+            if exc.connection_invalidated or isinstance(exc.orig.__cause__, OSError):
+                count("db_unavailable")
+                raise HTTPException(503, "Banco de dados indisponível.") from None
+            raise
         finally:
             _hyperdrive.reset(token)
 
     async def get_db(request: Request):
-        with database_session(request.scope) as db:
+        global _bootstrap_until
+        owner = None
+        if engine is None:
+            deadline = _bootstrap_until
+            if monotonic() < deadline:
+                # Workers cannot await another request's socket or Promise.
+                # Only during cold start, observe readiness on our own timer.
+                delay = 0.01
+                while engine is None and _bootstrap_until == deadline and monotonic() < deadline:
+                    await asyncio.sleep(delay)
+                    delay = min(delay * 2, 0.1)
+                if engine is None:
+                    raise HTTPException(503, "Banco de dados indisponível.")
+            else:
+                owner = _bootstrap_until = monotonic() + _connect_timeout
+
+        with ExitStack() as stack:
+            try:
+                db = stack.enter_context(database_session(request.scope))
+            finally:
+                # A terminated initializer can be replaced after its deadline.
+                if owner is not None and owner == _bootstrap_until:
+                    _bootstrap_until = 0.0
             yield db
 else:
     @contextmanager

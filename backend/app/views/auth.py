@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session as DBSession
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from ..config import IS_WORKER, settings
 from ..database import database_session, get_db, inline_on_workers
+from ..session_reads import read_account
 from ..models import Session, User, now
 from ..schemas import (
     AuthCodeInput,
@@ -161,8 +162,8 @@ async def login(
 
 
 @router.get("/api/auth/me", response_model=UserOutput)
-async def me(user: User = Depends(session_user)):
-    return user
+async def me(account=Depends(read_account)):
+    return account
 
 
 @router.post("/api/auth/logout")
