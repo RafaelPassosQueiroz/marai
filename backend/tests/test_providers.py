@@ -26,7 +26,7 @@ async def test_quota_exhaustion_falls_back_and_cooldown_skips_gemini(monkeypatch
         )
         assert text == "Hello!" and name == "groq"
     assert gemini.call_count == 1 and groq.call_count == 2
-    provider.gemini_unavailable_until = 0
+    provider.unavailable_until.clear()
     await provider.complete("System", [{"role": "user", "content": "Hi"}])
     assert gemini.call_count == 2
 

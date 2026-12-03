@@ -104,6 +104,7 @@ class Character(Base):
     appearance: Mapped[dict] = mapped_column(JSON)
     persona: Mapped[dict] = mapped_column(JSON)
     voice: Mapped[str] = mapped_column(String(10))
+    profile_approval: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
@@ -121,6 +122,11 @@ class Conversation(Base):
     scene: Mapped[str] = mapped_column(String(30))
     summary: Mapped[str] = mapped_column(Text, default="")
     summary_count: Mapped[int] = mapped_column(Integer, default=0)
+    profile_approval: Mapped[str | None] = mapped_column(String(64))
+    summary_approval: Mapped[str | None] = mapped_column(String(64))
+    pending_request_id: Mapped[str | None] = mapped_column(String(36))
+    pending_token: Mapped[str | None] = mapped_column(String(36))
+    pending_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     version: Mapped[int] = mapped_column(Integer, default=0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
@@ -141,6 +147,7 @@ class Message(Base):
     sequence: Mapped[int] = mapped_column(Integer)
     provider: Mapped[str] = mapped_column(String(20), default="")
     revision: Mapped[int] = mapped_column(Integer, default=0)
+    speech_approval: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

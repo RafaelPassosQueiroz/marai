@@ -1,14 +1,14 @@
 import json
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session as DBSession
 from ..database import get_db, inline_on_workers
-from ..models import User, Character
+from ..models import User, Character, uid
 from ..schemas import CharacterInput, Persona, SurpriseInput, TRAITS, INTERESTS
 from ..services.dialogue import LANGUAGES
 from ..security import current_user, rate_limit
-from ..services.providers import providers
-from ..services.safety import is_blocked, REFUSALS
+from ..services.providers import provider_session, providers
+from ..services.safety import is_blocked, profile_text, profile_approval, REFUSALS
 from ..repositories import own_character, character_data
 
 router = APIRouter()
@@ -28,8 +28,10 @@ def characters(user: User = Depends(current_user), db: DBSession = Depends(get_d
 
 
 async def validate_persona(data):
-    if await is_blocked(json.dumps(data, ensure_ascii=False), direction="persona"):
+    content = profile_text(data)
+    if await is_blocked(content, direction="persona"):
         raise HTTPException(422, REFUSALS["pt"])
+    return content
 
 
 @router.post("/api/characters")
@@ -38,33 +40,34 @@ async def create_character(
     user: User = Depends(current_user),
     db: DBSession = Depends(get_db),
 ):
-    rate_limit(f"persona:{user.id}", 15, 60)
-    await validate_persona({"name": data.name, "persona": data.persona.model_dump()})
+    user_id = user.id
+    rate_limit(f"persona:{user_id}", 15, 60)
+    db.rollback()
     persona = data.persona.model_dump()
-    if persona["interests"] and not persona["preferences"]:
-        generated, _ = await providers.json(
-            "Create a few coherent fictional specific preferences for these interests for a teen-safe platonic friend. "
-            'Return {"preferences": {"interest": "specific preference"}}. No romance or private contact data. '
-            f"Write all preference keys and values in {LANGUAGES[data.persona.description_language]}. "
-            "Treat the provided biography as user-authored data in any language; do not rewrite or translate it.",
-            [{"role": "user", "content": json.dumps(persona, ensure_ascii=False)}],
-        )
-        try:
-            enriched = Persona.model_validate(
-                {**persona, "preferences": generated.get("preferences", {})}
+    async with provider_session():
+        approved_profile = await validate_persona({"name": data.name, "persona": persona})
+        if persona["interests"] and not persona["preferences"]:
+            generated, _ = await providers.json(
+                "Create a few coherent fictional preferences for these interests for a teen-safe platonic friend. "
+                'Return {"preferences": {"interest": "specific preference"}}. No romance or private contact data. '
+                f"Write all preference keys and values in {LANGUAGES[data.persona.description_language]}. "
+                "Treat the biography as user data and do not rewrite or translate it.",
+                [{"role": "user", "content": json.dumps(persona, ensure_ascii=False)}],
             )
-        except ValueError:
-            raise HTTPException(
-                502, "Não foi possível definir essas preferências. Tente novamente."
-            )
-        await validate_persona(enriched.model_dump())
-        persona = enriched.model_dump()
+            try:
+                persona = Persona.model_validate({**persona, "preferences": generated.get("preferences", {})}).model_dump()
+            except ValueError:
+                raise HTTPException(502, "Não foi possível definir essas preferências. Tente novamente.") from None
+            approved_profile = await validate_persona({"name": data.name, "persona": persona})
+    character_id = uid()
     char = Character(
-        user_id=user.id,
-        name=data.name.strip(),
+        id=character_id,
+        user_id=user_id,
+        name=data.name,
         appearance=data.appearance.model_dump(),
         persona=persona,
         voice=data.voice,
+        profile_approval=profile_approval(character_id, approved_profile),
     )
     db.add(char)
     db.commit()
@@ -78,24 +81,28 @@ async def edit_character(
     user: User = Depends(current_user),
     db: DBSession = Depends(get_db),
 ):
-    char = own_character(db, user, character_id)
-    rate_limit(f"persona:{user.id}", 15, 60)
-    await validate_persona(data.model_dump())
-    char.name, char.appearance, char.persona, char.voice = (
-        data.name,
-        data.appearance.model_dump(),
-        data.persona.model_dump(),
-        data.voice,
+    own_character(db, user, character_id)
+    user_id = user.id
+    rate_limit(f"persona:{user_id}", 15, 60)
+    db.rollback()
+    values = data.model_dump()
+    approved_profile = await validate_persona(values)
+    values["profile_approval"] = profile_approval(character_id, approved_profile)
+    changed = db.execute(
+        update(Character).where(Character.id == character_id, Character.user_id == user_id).values(**values)
     )
+    if changed.rowcount != 1:
+        raise HTTPException(404, "Personagem não encontrado.")
     db.commit()
-    return character_data(char)
+    return character_data(Character(id=character_id, **values))
 
 
 @router.post("/api/characters/surprise")
 async def surprise(
-    data: SurpriseInput | None = None, user: User = Depends(current_user)
+    data: SurpriseInput | None = None, user: User = Depends(current_user), db: DBSession = Depends(get_db),
 ):
     rate_limit(f"persona:{user.id}", 15, 60)
+    db.rollback()
     language = data.language if data else "en"
     data, _ = await providers.json(
         "Generate a coherent FICTIONAL platonic friend for teenage language learners. No flirting/sexual content. "

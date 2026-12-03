@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import {
     ArrowLeft,
     ArrowRightLeft,
@@ -15,7 +15,6 @@ import {
     Send,
     ShieldCheck,
     Square,
-    Volume2,
     X,
 } from 'lucide-react';
 import type { Conversation } from '../models/types';
@@ -24,8 +23,12 @@ import { Scene } from '../components/Scene';
 import { Avatar } from '../components/Avatar';
 import { useConversationViewModel } from '../viewmodels/useConversationViewModel';
 import { SpeechText } from '../components/SpeechText';
+import { TranscriptPanel } from '../components/TranscriptPanel';
 import { useTranslationViewModel } from '../viewmodels/useTranslationViewModel';
 import { TranslationPanel } from './TranslationPanel';
+
+const ConversationAvatar = memo(Avatar);
+const ConversationScene = memo(Scene);
 
 const states = {
     idle: 'Seu tempo, sua conversa.',
@@ -79,7 +82,7 @@ export function ConversationView({
         <main
             className={`conversation-page scene-${conversation.scene} ${expanded || vm.hasRecording ? 'expanded-response' : ''}`}
         >
-            <Scene scene={conversation.scene} />
+            <ConversationScene scene={conversation.scene} />
             <div className="scene-vignette" />
             <header className="conversation-header">
                 <div className="conversation-person">
@@ -92,7 +95,7 @@ export function ConversationView({
                         <ArrowLeft size={20} />
                     </button>
                     <div className="mini-portrait">
-                        <Avatar appearance={friend.appearance} name={friend.name} />
+                        <ConversationAvatar appearance={friend.appearance} name={friend.name} />
                     </div>
                     <div>
                         <h1>
@@ -165,7 +168,7 @@ export function ConversationView({
             </span>
             <section className="conversation-stage">
                 <div className="stage-avatar">
-                    <Avatar
+                    <ConversationAvatar
                         appearance={friend.appearance}
                         name={`${friend.name}, seu amigo fictício`}
                     />
@@ -453,46 +456,8 @@ export function ConversationView({
                 setTranslatorOpen(false);
                 translatorButton.current?.focus();
             }} />}
-            {historyOpen && (
-                <aside className="transcript-panel" aria-label="Transcrição da conversa">
-                    <div className="transcript-heading">
-                        <div>
-                            <span className="eyebrow">PALAVRAS QUE FICAM</span>
-                            <h2>Nossa conversa</h2>
-                        </div>
-                        <button
-                            className="icon-button"
-                            onClick={() => setHistoryOpen(false)}
-                            aria-label="Fechar transcrição"
-                        >
-                            <X size={20} />
-                        </button>
-                    </div>
-                    <div className="transcript-messages">
-                        {messages.length ? (
-                            messages.map((m) => (
-                                <article key={m.id} className={`transcript-message ${m.role}`}>
-                                    <strong>{m.role === 'user' ? 'Você' : friend.name}</strong>
-                                    <p lang={conversation.language}>
-                                        {m.id === vm.pendingReplyId ? vm.displayText : m.content}
-                                    </p>
-                                    {m.role === 'assistant' && (
-                                        <button
-                                            className="text-button"
-                                            disabled={disabled}
-                                            onClick={() => vm.play(m)}
-                                        >
-                                            <Volume2 size={14} /> Ouvir
-                                        </button>
-                                    )}
-                                </article>
-                            ))
-                        ) : (
-                            <p>As mensagens aparecerão aqui quando a conversa começar.</p>
-                        )}
-                    </div>
-                </aside>
-            )}
+            {historyOpen && <TranscriptPanel conversation={conversation} messages={messages} pendingReplyId={vm.pendingReplyId}
+                spoken={vm.displayText} disabled={disabled} onPlay={vm.play} onClose={() => setHistoryOpen(false)} />}
         </main>
     );
 }

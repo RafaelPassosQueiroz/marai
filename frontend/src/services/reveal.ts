@@ -6,9 +6,7 @@ function normalizeSpokenText(text: string): string {
     return text.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 }
 
-export function speechCues(text: string, timings: Speech['timings']): SpeechCue[] {
-    if (!timings.length) return [];
-
+export function speechAlignment(text: string) {
     // Keep offsets into the displayed text, including any combining marks.
     let normalized = '';
     let end = 0;
@@ -23,24 +21,35 @@ export function speechCues(text: string, timings: Speech['timings']): SpeechCue[
     const cues: SpeechCue[] = [];
     let cursor = 0;
     let previousStart = 0;
-    for (const timing of timings) {
-        const word = normalizeSpokenText(timing.text);
-        if (!word) continue;
-        if (
-            !Number.isFinite(timing.start) ||
-            !Number.isFinite(timing.end) ||
-            timing.start < previousStart ||
-            timing.end < timing.start ||
-            !normalized.startsWith(word, cursor)
-        ) {
-            return [];
-        }
+    let invalid = false;
+    return {
+        cues,
+        append(timings: Speech['timings']) {
+            if (invalid) return;
+            for (const timing of timings) {
+                const word = typeof timing?.text === 'string' ? normalizeSpokenText(timing.text) : '';
+                if (!word) continue;
+                if (!Number.isFinite(timing.start) || !Number.isFinite(timing.end) ||
+                        timing.start < previousStart || timing.end < timing.start ||
+                        !normalized.startsWith(word, cursor)) {
+                    invalid = true;
+                    return;
+                }
+                cursor += word.length;
+                cues.push({ start: timing.start, endIndex: offsets[cursor - 1] });
+                previousStart = timing.start;
+            }
+        },
+        invalidate() { invalid = true; },
+        get complete() { return !invalid && cursor === normalized.length; },
+    };
+}
 
-        cursor += word.length;
-        cues.push({ start: timing.start, endIndex: offsets[cursor - 1] });
-        previousStart = timing.start;
-    }
-    return cursor === normalized.length ? cues : [];
+export function speechCues(text: string, timings: Speech['timings']): SpeechCue[] {
+    if (!timings.length) return [];
+    const alignment = speechAlignment(text);
+    alignment.append(timings);
+    return alignment.complete ? alignment.cues : [];
 }
 
 export function revealedText(
@@ -48,10 +57,14 @@ export function revealedText(
     time: number,
     duration: number,
     cues: SpeechCue[],
+    complete = true,
 ): string {
     if (!cues.length) return text;
-    if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(time)) return '';
-    if (time >= duration || cues[cues.length - 1].start >= duration) return text;
+    if (!Number.isFinite(time)) return '';
+    if (complete) {
+        if (!Number.isFinite(duration) || duration <= 0) return '';
+        if (time >= duration || cues[cues.length - 1].start >= duration) return text;
+    }
 
     let first = 0;
     let last = cues.length;

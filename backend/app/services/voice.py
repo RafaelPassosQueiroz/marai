@@ -2,14 +2,18 @@ import asyncio
 import base64
 import io
 import wave
+from math import isfinite
 import httpx
 from mutagen import File as AudioFile
 from fastapi import HTTPException
 from ..config import IS_WORKER, settings
+from ..diagnostics import count, stage
 from .dialogue import LANGUAGES
 from .speechify import speechify_speech
+from .providers import retry_after
 
 GEMINI_INTERACTIONS = "https://generativelanguage.googleapis.com/v1beta/interactions"
+VOICE_UNAVAILABLE = "A voz está indisponível. O texto foi salvo; você pode tentar ouvir novamente."
 VOICES = {
     "en": ("en-US-GuyNeural", "en-US-JennyNeural"),
     "es": ("es-ES-AlvaroNeural", "es-ES-ElviraNeural"),
@@ -21,38 +25,48 @@ VOICES = {
 }
 
 
-async def transcribe(data: bytes, filename: str, mime: str, language: str):
+async def transcribe(data, filename: str, mime: str, language: str):
     if not settings.groq_api_key:
         raise HTTPException(503, "Configure GROQ_API_KEY para reconhecer o áudio.")
-    async with httpx.AsyncClient(timeout=60) as client:
+    count("calls.groq.transcribe")
+    async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=8), follow_redirects=False) as client:
         try:
-            r = await client.post(
-                "https://api.groq.com/openai/v1/audio/transcriptions",
-                headers={"Authorization": f"Bearer {settings.groq_api_key}"},
-                files={"file": (filename, data, mime)},
-                data={
-                    "model": settings.groq_stt_model,
-                    "language": language,
-                    "response_format": "verbose_json",
-                    "temperature": "0",
-                },
-            )
-        except httpx.HTTPError:
+            with stage("groq_transcribe"):
+                async with asyncio.timeout(60):
+                    r = await client.post(
+                        "https://api.groq.com/openai/v1/audio/transcriptions",
+                        headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+                        files={"file": (filename, data, mime)},
+                        data={"model": settings.groq_stt_model, "language": language,
+                              "response_format": "verbose_json", "temperature": "0"},
+                    )
+        except (httpx.HTTPError, TimeoutError):
             raise HTTPException(
                 503, "Falha de conexão ao transcrever. Tente novamente."
-            )
+            ) from None
+    count("external_request_bytes", int(r.request.headers.get("content-length", 0)))
+    count("external_response_bytes", len(r.content))
+    if r.status_code == 429:
+        delay = retry_after(r.headers.get("Retry-After"))
+        raise HTTPException(429, "O reconhecimento de voz está no limite de uso. Aguarde e tente novamente.",
+                            headers={"Retry-After": str(delay)} if delay else None)
     if r.status_code != 200:
         raise HTTPException(
             503, "Não foi possível transcrever o áudio. Aguarde e tente novamente."
         )
-    body = r.json()
-    if body.get("duration", 0) > settings.max_audio_seconds + 2:
+    try:
+        body = r.json()
+        duration = body.get("duration", 0)
+        if not isinstance(duration, (int, float)) or not isfinite(duration) or duration < 0:
+            raise ValueError()
+        text = body.get("text", "").strip()
+        segments = body.get("segments", [])
+        no_speech = segments and all(s.get("no_speech_prob", 0) > 0.8 for s in segments)
+    except (AttributeError, TypeError, ValueError):
+        raise HTTPException(502, "O serviço de transcrição retornou um resultado inválido.") from None
+    if duration > settings.max_audio_seconds + 2:
         raise HTTPException(413, "A gravação ultrapassou o limite de duração.")
-    text = body.get("text", "").strip()
-    segments = body.get("segments", [])
-    if not text or (
-        segments and all(s.get("no_speech_prob", 0) > 0.8 for s in segments)
-    ):
+    if not text or no_speech:
         raise HTTPException(
             422,
             "Não identifiquei fala nesse áudio. Grave novamente em um lugar mais silencioso.",
@@ -211,21 +225,19 @@ async def synthesize(text, language, gender, level):
             fallback(text, language, gender, level), timeout=60
         )
     except Exception:
-        raise HTTPException(
-            503,
-            "A voz está indisponível. O texto foi salvo; você pode tentar ouvir novamente.",
-        )
+        raise HTTPException(503, VOICE_UNAVAILABLE) from None
 
 
-def audio_duration(data: bytes, mime: str):
+def audio_duration(data, mime: str):
+    file = io.BytesIO(data) if isinstance(data, bytes) else data
     if mime in ("audio/wav", "audio/x-wav"):
         try:
-            with wave.open(io.BytesIO(data)) as audio:
+            with wave.open(file, "rb") as audio:
                 return audio.getnframes() / audio.getframerate()
         except (wave.Error, EOFError):
             raise HTTPException(422, "Arquivo de áudio inválido.")
     try:
-        audio = AudioFile(io.BytesIO(data))
+        audio = AudioFile(file)
         return audio.info.length if audio else None
     except Exception:
         return None

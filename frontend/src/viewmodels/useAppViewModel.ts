@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../services/api';
 import type { Character, Config, Conversation, User } from '../models/types';
 
@@ -10,8 +10,18 @@ export function useAppViewModel() {
     const [conversations, setConversations] = useState<Conversation[]>([]);
     const [characters, setCharacters] = useState<Character[]>([]);
     const [conversation, setConversation] = useState<Conversation | null>(null);
-    const [page, setPage] = useState<'home' | 'editor' | 'conversation'>('home');
+    const [page, showPage] = useState<'home' | 'editor' | 'conversation'>('home');
     const [editing, setEditing] = useState<Character | null>(null);
+    const opening = useRef<AbortController | null>(null);
+
+    const setPage = useCallback((next: typeof page) => {
+        if (opening.current) {
+            opening.current.abort();
+            opening.current = null;
+            setLoading(false);
+        }
+        showPage(next);
+    }, []);
 
     const clearSession = useCallback(() => {
         setUser(null);
@@ -20,7 +30,7 @@ export function useAppViewModel() {
         setCharacters([]);
         setEditing(null);
         setPage('home');
-    }, []);
+    }, [setPage]);
 
     const refresh = useCallback(async () => {
         const [history, friends] = await Promise.all([api.conversations(), api.characters()]);
@@ -48,6 +58,7 @@ export function useAppViewModel() {
         window.addEventListener('marai:unauthorized', clearSession);
         return () => {
             mounted = false;
+            opening.current?.abort();
             window.removeEventListener('marai:unauthorized', clearSession);
         };
     }, [clearSession]);
@@ -57,15 +68,24 @@ export function useAppViewModel() {
     }, [user, refresh]);
 
     async function openConversation(id: string) {
+        opening.current?.abort();
+        const controller = new AbortController();
+        opening.current = controller;
         setError('');
         setLoading(true);
         try {
-            setConversation(await api.conversation(id));
-            setPage('conversation');
+            const opened = await api.conversation(id, { signal: controller.signal });
+            if (!controller.signal.aborted) {
+                setConversation(opened);
+                showPage('conversation');
+            }
         } catch (error) {
-            setError((error as Error).message);
+            if (!controller.signal.aborted) setError((error as Error).message);
         } finally {
-            setLoading(false);
+            if (opening.current === controller) {
+                opening.current = null;
+                setLoading(false);
+            }
         }
     }
 

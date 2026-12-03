@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Conversation, ConversationState, Message } from '../models/types';
+import type { Conversation, ConversationState, Message, SpeechStream } from '../models/types';
 import { api, ApiError } from '../services/api';
-import { revealedText, speechCues } from '../services/reveal';
+import { revealedText, speechAlignment, speechCues } from '../services/reveal';
+import { decodedAudio, MAX_REPLAY_BYTES, progressiveSpeech, speechEvents } from '../services/speechStream';
 import { useAudioRecorder } from './useAudioRecorder';
 
 type Pending = {
@@ -10,6 +11,39 @@ type Pending = {
     id: string;
     version: number;
 };
+
+type Replay = { blob: Blob; cues: ReturnType<typeof speechCues>; incremental: boolean };
+const INTERACTION_MS = 240_000;
+const RECENT_MESSAGES = 40;
+
+export function mergeTurn(current: Conversation, incoming: Conversation): Conversation {
+    if (!incoming.delta) return incoming;
+    const original = current.messages ?? [];
+    const delta = new Map(incoming.messages?.map(message => [message.id, message]));
+    const messages = original.map(message => {
+        const replacement = delta.get(message.id);
+        delta.delete(message.id);
+        return replacement ?? message;
+    });
+    messages.push(...delta.values());
+    const recent = messages.slice(-RECENT_MESSAGES);
+    return { ...incoming, delta: false, messages: recent,
+        history_before: recent.length < messages.length ? recent[0].sequence : current.history_before };
+}
+
+function waitToRetry(delay: number, signal: AbortSignal) {
+    return new Promise<void>((resolve, reject) => {
+        const abort = () => { clearTimeout(timer); reject(new DOMException('Aborted', 'AbortError')); };
+        if (signal.aborted) return reject(new DOMException('Aborted', 'AbortError'));
+        const timer = setTimeout(() => { signal.removeEventListener('abort', abort); resolve(); }, delay);
+        signal.addEventListener('abort', abort, { once: true });
+    });
+}
+
+function playbackMark(name: string) {
+    performance.clearMarks(name);
+    performance.mark(name);
+}
 
 export function useConversationViewModel(
     conversation: Conversation,
@@ -25,14 +59,20 @@ export function useConversationViewModel(
     const [speechMessage, setSpeechMessage] = useState<Message | null>(null);
     const [pendingReplyId, setPendingReplyId] = useState<string | null>(null);
     const activeSpeech = useRef<{
-        id: string;
+        key: string;
         content: string;
         cues: ReturnType<typeof speechCues>;
         started: boolean;
+        incremental: boolean;
+        delivered: boolean;
+        newReply: boolean;
     } | null>(null);
     const [retryKind, setRetryKind] = useState<'turn' | 'voice' | 'upload' | null>(null);
     const audio = useRef<HTMLAudioElement | null>(null);
     const audioUrl = useRef('');
+    const delivery = useRef<AbortController | null>(null);
+    const lifetime = useRef(new AbortController());
+    const replay = useRef(new Map<string, Replay>());
     const alive = useRef(true);
     const pending = useRef<Pending | null>(null);
     const failedAudio = useRef<Blob | null>(null);
@@ -40,7 +80,13 @@ export function useConversationViewModel(
     const current = useRef(conversation);
     current.current = conversation;
     const messages = conversation.messages ?? [];
-    const lastMessage = [...messages].reverse().find((m) => m.role === 'assistant');
+    let lastMessage: Message | undefined;
+    for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === 'assistant') {
+            lastMessage = messages[i];
+            break;
+        }
+    }
     const responseBusy = ['uploading', 'thinking', 'voicing'].includes(state);
     const busy = responseBusy || ['permission', 'stopping'].includes(recording.status);
     const recordingStates: Partial<Record<typeof recording.status, ConversationState>> = {
@@ -54,7 +100,7 @@ export function useConversationViewModel(
         ? state
         : recordingStates[recording.status] ?? (recording.error ? 'error' : state);
 
-    const stopAudio = useCallback(() => {
+    const detachPlayer = useCallback(() => {
         if (audio.current) {
             // Retired players must not overwrite the state of a new recording or reply.
             audio.current.onended = null;
@@ -73,27 +119,42 @@ export function useConversationViewModel(
         }
     }, []);
 
+    const stopAudio = useCallback(() => {
+        delivery.current?.abort();
+        delivery.current = null;
+        detachPlayer();
+    }, [detachPlayer]);
+
     useEffect(() => {
         alive.current = true;
+        const controller = new AbortController();
+        lifetime.current = controller;
+        const cache = replay.current;
         return () => {
             alive.current = false;
+            controller.abort();
             stopAudio();
+            cache.clear();
         };
     }, [stopAudio]);
 
-    async function requestWithRecovery<T>(request: () => Promise<T>): Promise<T> {
-        let retried = false;
-        for (;;) {
+    async function requestWithRecovery<T>(request: (remaining: number) => Promise<T>, deadline: number, signal: AbortSignal): Promise<T> {
+        let retriedTransport = false;
+        for (let attempt = 0; ; attempt++) {
+            if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+            const remaining = deadline - performance.now();
+            if (remaining <= 0) throw new ApiError('A interação demorou demais. Tente novamente.', 504);
             try {
-                return await request();
+                return await request(remaining);
             } catch (error) {
-                if (!alive.current || !(error instanceof ApiError)) throw error;
+                if (signal.aborted || attempt >= 5 || !(error instanceof ApiError)) throw error;
                 if (!error.retryAfter) {
-                    if (retried || !error.retryable) throw error;
-                    retried = true;
+                    if (retriedTransport || !error.retryable) throw error;
+                    retriedTransport = true;
                 }
-                await new Promise((resolve) => setTimeout(resolve, error.retryAfter * 1000 || 750));
-                if (!alive.current) throw error;
+                const delay = Math.max(error.retryAfter * 1000, 750 * 2 ** attempt);
+                if (performance.now() + delay >= deadline) throw error;
+                await waitToRetry(delay, signal);
             }
         }
     }
@@ -102,9 +163,10 @@ export function useConversationViewModel(
         const player = audio.current;
         const speech = activeSpeech.current;
         if (!alive.current || !player || !speech?.started) return;
-        const { currentTime, duration, ended } = player;
+        const { currentTime, duration } = player;
+        const ended = player.ended && speech.delivered;
         const spoken = speech.cues.length
-            ? revealedText(speech.content, currentTime, duration, speech.cues)
+            ? revealedText(speech.content, currentTime, duration, speech.cues, !speech.incremental)
             : '';
         setRevealed(ended ? speech.content : spoken);
         const playbackProgress =
@@ -116,8 +178,12 @@ export function useConversationViewModel(
 
     useEffect(() => {
         if (state !== 'playing') return;
-        const update = () => {
-            syncPlayback();
+        let lastUpdate = Number.NEGATIVE_INFINITY;
+        const update = (time: number) => {
+            if (time - lastUpdate >= 32) {
+                syncPlayback();
+                lastUpdate = time;
+            }
             frame = requestAnimationFrame(update);
         };
         let frame = requestAnimationFrame(update);
@@ -133,6 +199,7 @@ export function useConversationViewModel(
 
     function failSpeech(content: string, message: string) {
         stopAudio();
+        busyRef.current = false;
         setState('error');
         setError(message);
         setRetryKind('voice');
@@ -140,13 +207,17 @@ export function useConversationViewModel(
         setPendingReplyId(null);
     }
 
-    async function startPlayback(player: HTMLAudioElement) {
+    async function startPlayback(player: HTMLAudioElement, mediaFailure?: () => void) {
         const speech = activeSpeech.current;
         if (!speech) return;
         setError('');
         try {
             await player.play();
             if (!alive.current || player !== audio.current) return;
+            if (!speech.started && speech.newReply) {
+                playbackMark('marai:speech-playing');
+                speech.newReply = false;
+            }
             speech.started = true;
             syncPlayback();
             setState('playing');
@@ -155,6 +226,8 @@ export function useConversationViewModel(
             if (error instanceof DOMException && error.name === 'NotAllowedError') {
                 setState('paused');
                 setError('Clique em Continuar para iniciar a reprodução do áudio.');
+            } else if (mediaFailure) {
+                mediaFailure();
             } else {
                 failSpeech(speech.content, 'Não foi possível reproduzir. Tente ouvir novamente.');
             }
@@ -184,15 +257,132 @@ export function useConversationViewModel(
         await continueAudio();
     }
 
-    async function play(message = lastMessage, newReply = false) {
+    function attachPlayer(player: HTMLAudioElement, url: string, message: Message, key: string,
+        cues: Replay['cues'], newReply: boolean, incremental: boolean, mediaFailure?: () => void) {
+        audioUrl.current = url;
+        audio.current = player;
+        activeSpeech.current = { key, content: message.content, cues, started: false,
+            incremental, delivered: !mediaFailure, newReply };
+        const syncCurrentPlayer = () => {
+            if (player === audio.current) syncPlayback();
+        };
+        player.ontimeupdate = syncCurrentPlayer;
+        player.onloadedmetadata = syncCurrentPlayer;
+        player.onseeked = syncCurrentPlayer;
+        player.onended = () => {
+            if (alive.current && player === audio.current && activeSpeech.current?.delivered) {
+                setState('idle');
+                setRevealed(message.content);
+                setProgress(1);
+                setPendingReplyId(null);
+            }
+        };
+        player.onerror = () => {
+            if (!alive.current || player !== audio.current) return;
+            if (mediaFailure) mediaFailure();
+            else failSpeech(message.content, 'Não foi possível reproduzir. Tente ouvir novamente.');
+        };
+    }
+
+    function remember(key: string, entry: Replay) {
+        if (entry.blob.size > MAX_REPLAY_BYTES) return;
+        const cache = replay.current;
+        cache.set(key, entry);
+        let size = [...cache.values()].reduce((total, item) => total + item.blob.size, 0);
+        while (size > MAX_REPLAY_BYTES || cache.size > 3) {
+            const oldest = cache.keys().next().value!;
+            size -= cache.get(oldest)!.blob.size;
+            cache.delete(oldest);
+        }
+    }
+
+    async function playBlob(entry: Replay, message: Message, key: string, newReply: boolean, offset = 0, paused = false) {
+        const url = URL.createObjectURL(entry.blob);
+        const player = new Audio(url);
+        attachPlayer(player, url, message, key, entry.cues, newReply, entry.incremental);
+        if (offset > 0) player.currentTime = offset;
+        if (paused) setState('paused');
+        else await startPlayback(player);
+    }
+
+    async function playStream(result: SpeechStream, message: Message, key: string, newReply: boolean, controller: AbortController) {
+        const alignment = speechAlignment(message.content);
+        const chunks: Uint8Array<ArrayBuffer>[] = [];
+        let bytes = 0;
+        let playRequested = false;
+        let offset = 0;
+        let paused = false;
+        let completedAudio: Replay | null = null;
+        let progressive = progressiveSpeech(controller.signal);
+        const fallback = () => {
+            offset = audio.current?.currentTime ?? 0;
+            paused = !!activeSpeech.current?.started && !!audio.current?.paused;
+            detachPlayer();
+            progressive = null;
+            setState('voicing');
+            if (completedAudio) void playBlob(completedAudio, message, key, false, offset, paused);
+        };
+        if (progressive) attachPlayer(progressive.player, progressive.url, message, key, alignment.cues, newReply, true, fallback);
+        for await (const event of speechEvents(result)) {
+            if (controller.signal.aborted || delivery.current !== controller) return;
+            if (event.type === 'timings-invalid') alignment.invalidate();
+            if (event.type !== 'chunk') continue;
+            alignment.append(event.timings);
+            if (!event.audio) continue;
+            if (!bytes && newReply) playbackMark('marai:speech-first-fragment');
+            const chunk = decodedAudio(event.audio);
+            bytes += chunk.byteLength;
+            if (bytes > MAX_REPLAY_BYTES) throw new Error('O áudio ultrapassou o tamanho permitido.');
+            chunks.push(chunk);
+            if (progressive) {
+                try {
+                    await progressive.append(chunk);
+                } catch {
+                    if (controller.signal.aborted || delivery.current !== controller) return;
+                    if (progressive) fallback();
+                }
+                if (progressive && !playRequested && alignment.cues.length &&
+                        progressive.player.buffered.length && progressive.player.buffered.end(0) >= 0.3) {
+                    playRequested = true;
+                    busyRef.current = false;
+                    void startPlayback(progressive.player, fallback);
+                }
+            }
+        }
+        if (controller.signal.aborted || delivery.current !== controller) return;
+        if (!bytes) throw new Error('O serviço de voz não retornou áudio.');
+        const entry = { blob: new Blob(chunks, { type: 'audio/mpeg' }), cues: alignment.cues, incremental: true };
+        remember(key, entry);
+        if (progressive) {
+            try {
+                if (activeSpeech.current) activeSpeech.current.delivered = true;
+                progressive.finish();
+            } catch {
+                fallback();
+            }
+        }
+        if (!progressive) await playBlob(entry, message, key, newReply, offset, paused);
+        else if (!playRequested) await startPlayback(progressive.player);
+        else {
+            // A later decoder failure can use the complete copy without
+            // asking Speechify to synthesize the response again.
+            completedAudio = entry;
+        }
+    }
+
+    async function play(message = lastMessage, newReply = false, deadline = performance.now() + 75_000, interaction?: string) {
         if (!message || busyRef.current || recording.hasDraft()) return;
-        if (audio.current && activeSpeech.current?.id === message.id && state !== 'error') {
+        const key = JSON.stringify([message.id, message.revision, message.content,
+            conversation.language, conversation.snapshot.voice, conversation.level, conversation.voice_version]);
+        if (audio.current && activeSpeech.current?.key === key && state !== 'error') {
             await restartAudio();
             return;
         }
         busyRef.current = true;
         recording.discard();
         stopAudio();
+        const controller = new AbortController();
+        delivery.current = controller;
         setState('voicing');
         setError('');
         setRetryKind(null);
@@ -201,53 +391,42 @@ export function useConversationViewModel(
         setRevealed('');
         setProgress(0);
         try {
-            const result = await requestWithRecovery(() => api.speech(conversation.id, message.id));
-            if (!alive.current) return;
-            const binary = Uint8Array.from(atob(result.audio), (c) => c.charCodeAt(0));
-            const url = URL.createObjectURL(new Blob([binary], { type: result.mime }));
-            audioUrl.current = url;
-            const player = new Audio(url);
-            audio.current = player;
-            const cues = speechCues(message.content, result.timings);
-            activeSpeech.current = {
-                id: message.id,
-                content: message.content,
-                cues,
-                started: false,
-            };
-            const syncCurrentPlayer = () => {
-                if (player === audio.current) syncPlayback();
-            };
-            player.ontimeupdate = syncCurrentPlayer;
-            player.onloadedmetadata = syncCurrentPlayer;
-            player.onseeked = syncCurrentPlayer;
-            player.onended = () => {
-                if (alive.current && player === audio.current) {
-                    setState('idle');
-                    setRevealed(message.content);
-                    setProgress(1);
-                    setPendingReplyId(null);
+            const cached = replay.current.get(key);
+            if (cached) {
+                await playBlob(cached, message, key, newReply);
+                return;
+            }
+            const result = await requestWithRecovery(remaining => api.speech(conversation.id, message.id, message.revision,
+                { timeout: Math.min(remaining, 75_000), signal: controller.signal, interaction }), deadline, controller.signal);
+            if (!alive.current || delivery.current !== controller) {
+                if ('stream' in result) {
+                    result.release();
+                    await result.stream.cancel().catch(() => undefined);
                 }
-            };
-            player.onerror = () => {
-                if (alive.current && player === audio.current) {
-                    failSpeech(message.content, 'Não foi possível reproduzir. Tente ouvir novamente.');
-                }
-            };
-            await startPlayback(player);
+                return;
+            }
+            if ('stream' in result) {
+                await playStream(result, message, key, newReply, controller);
+            } else {
+                if (newReply) playbackMark('marai:speech-first-fragment');
+                const entry = { blob: new Blob([decodedAudio(result.audio)], { type: result.mime }),
+                    cues: speechCues(message.content, result.timings), incremental: false };
+                remember(key, entry);
+                await playBlob(entry, message, key, newReply);
+            }
         } catch (error) {
-            if (alive.current) {
+            if (alive.current && delivery.current === controller) {
                 const detail = error instanceof ApiError && error.retryable
                     ? 'A resposta foi salva. Não foi possível carregar o áudio. Tente ouvir novamente.'
                     : (error as Error).message;
                 failSpeech(message.content, detail);
             }
         } finally {
-            busyRef.current = false;
+            if (delivery.current === controller) busyRef.current = false;
         }
     }
 
-    async function send(action: Pending['action'], content = '', retry = false) {
+    async function send(action: Pending['action'], content = '', retry = false, deadline = performance.now() + INTERACTION_MS, audioInteraction?: string) {
         if (current.current.awaiting_user && action !== 'message') return;
         if (busyRef.current || recording.hasDraft()) return;
         busyRef.current = true;
@@ -260,25 +439,29 @@ export function useConversationViewModel(
             pending.current = {
                 action,
                 text: content,
-                id: crypto.randomUUID(),
+                id: audioInteraction ?? crypto.randomUUID(),
                 version: current.current.version,
             };
         const operation = pending.current;
+        const signal = lifetime.current.signal;
+        if (!audioInteraction) playbackMark('marai:interaction-start');
         let result: Conversation;
         try {
-            result = await requestWithRecovery(() => api.turn(
+            const incoming = await requestWithRecovery(remaining => api.turn(
                 conversation.id,
                 operation.action,
                 operation.text,
                 operation.version,
                 operation.id,
-            ));
+                { timeout: Math.min(remaining, 190_000), signal, interaction: operation.id },
+            ), deadline, signal);
+            result = mergeTurn(current.current, incoming);
         } catch (error) {
             if (!alive.current) return;
-            if (error instanceof ApiError && error.status === 409) {
+            if (error instanceof ApiError && error.status === 409 && !error.retryAfter) {
                 pending.current = null;
                 try {
-                    const refreshed = await api.conversation(conversation.id);
+                    const refreshed = await api.conversation(conversation.id, { signal });
                     if (!alive.current) return;
                     onUpdate(refreshed);
                 } catch {
@@ -301,7 +484,7 @@ export function useConversationViewModel(
         if (action === 'message') setText('');
         const last = result.messages?.at(-1);
         // Set up the hidden speech before publishing the new message to the view.
-        const playback = last?.role === 'assistant' ? play(last, true) : null;
+        const playback = last?.role === 'assistant' ? play(last, true, deadline, operation.id) : null;
         if (!playback) setState('idle');
         onUpdate(result);
         await playback;
@@ -314,9 +497,14 @@ export function useConversationViewModel(
         setError('');
         setRetryKind(null);
         failedAudio.current = blob;
+        const deadline = performance.now() + INTERACTION_MS;
+        const interaction = crypto.randomUUID();
+        const signal = lifetime.current.signal;
+        playbackMark('marai:interaction-start');
         let transcript: string;
         try {
-            const result = await requestWithRecovery(() => api.transcribe(conversation.id, blob));
+            const result = await requestWithRecovery(remaining => api.transcribe(conversation.id, blob,
+                { timeout: Math.min(remaining, 65_000), signal, interaction }), deadline, signal);
             transcript = result.text;
         } catch (error) {
             if (alive.current) {
@@ -334,7 +522,7 @@ export function useConversationViewModel(
         setText(transcript);
         failedAudio.current = null;
         recording.discard();
-        await send('message', transcript);
+        await send('message', transcript, false, deadline, interaction);
     }
 
     async function microphone() {

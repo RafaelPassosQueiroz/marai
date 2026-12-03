@@ -6,6 +6,8 @@ import html
 import json
 import re
 import unicodedata
+from hashlib import sha256
+from itertools import islice
 from urllib.parse import unquote
 
 from fastapi import HTTPException
@@ -128,9 +130,10 @@ _TERMS = (
     "erotic",
     "erotico",
 )
-_TERM_PATTERNS = tuple(
-    re.compile(r"(?<!\w)" + r"[\W_]*".join(map(re.escape, term)) + r"(?!\w)")
-    for term in sorted(set(_TERMS), key=len, reverse=True)
+_TERM_PATTERN = re.compile(
+    r"(?<!\w)(?:"
+    + "|".join(r"[\W_]*".join(map(re.escape, term)) for term in _TERMS)
+    + r")(?!\w)"
 )
 _SHORT_TERMS = re.compile(r"(?<!\w)(?:cu|fck|fuk|stfu|wtf)(?!\w)")
 _JAPANESE = re.compile(
@@ -154,7 +157,18 @@ _ATTACKS = tuple(
 )
 
 
+_SUBSTITUTIONS = str.maketrans({
+    "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "@": "a", "$": "s",
+    "а": "a", "е": "e", "о": "o", "с": "c", "х": "x", "і": "i", "ѕ": "s",
+})
+_ENCODED_RUN = re.compile(r"[A-Za-z0-9+/=_-]{16,}")
+_ESCAPED_UNICODE = re.compile(r"\\u([0-9a-fA-F]{4})")
+_HEX = re.compile(r"[0-9a-fA-F]+")
+
+
 def _normalize(text: str) -> str:
+    if text.isascii():
+        return text.lower().translate(_SUBSTITUTIONS)
     text = unicodedata.normalize("NFKC", text).casefold()
     # Strip Latin accents without destroying Japanese dakuten/handakuten marks.
     text = "".join(
@@ -162,37 +176,18 @@ def _normalize(text: str) -> str:
         for c in text
         if unicodedata.category(c) != "Cf"
     )
-    return text.translate(
-        str.maketrans(
-            {
-                "0": "o",
-                "1": "i",
-                "3": "e",
-                "4": "a",
-                "5": "s",
-                "7": "t",
-                "@": "a",
-                "$": "s",
-                "а": "a",
-                "е": "e",
-                "о": "o",
-                "с": "c",
-                "х": "x",
-                "і": "i",
-                "ѕ": "s",
-            }
-        )
-    )
+    return text.translate(_SUBSTITUTIONS)
 
 
 def _decoded_variants(text: str):
     # Bounded decoding of common wrappers; the decoded content is never executed.
     yield text
     decoded = html.unescape(unquote(text))
-    decoded = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m[1], 16)), decoded)
+    decoded = _ESCAPED_UNICODE.sub(lambda m: chr(int(m[1], 16)), decoded)
     if decoded != text:
         yield decoded
-    for token in re.findall(r"[A-Za-z0-9+/=_-]{16,}", decoded)[:12]:
+    for match in islice(_ENCODED_RUN.finditer(decoded), 12):
+        token = match[0]
         if len(token) > 8192:
             continue
         try:
@@ -203,7 +198,7 @@ def _decoded_variants(text: str):
                 yield value
         except (ValueError, binascii.Error, UnicodeError):
             pass
-        if len(token) % 2 == 0 and re.fullmatch(r"[0-9a-fA-F]+", token):
+        if len(token) % 2 == 0 and _HEX.fullmatch(token):
             try:
                 yield bytes.fromhex(token).decode("utf-8")
             except (ValueError, UnicodeError):
@@ -216,7 +211,7 @@ def locally_blocked(text: str) -> bool:
         if (
             _SHORT_TERMS.search(normalized)
             or _JAPANESE.search(normalized)
-            or any(pattern.search(normalized) for pattern in _TERM_PATTERNS)
+            or _TERM_PATTERN.search(normalized)
             or any(pattern.search(normalized) for pattern in _ATTACKS)
         ):
             return True
@@ -238,9 +233,65 @@ async def is_blocked(text: str, context: str = "", direction="input"):
             }
         ],
         temperature=0.0,
+        purpose="moderation",
     )
     if not isinstance(result.get("blocked"), bool):
         raise HTTPException(
             503, "Não foi possível verificar a segurança da resposta. Tente novamente."
         )
     return result["blocked"]
+
+
+SPEECH_CHECK = """
+For this assistant reply make two independent decisions under the same policy.
+`blocked` uses the supplied history to resolve references. `speech_blocked` classifies
+the same text for standalone assistant playback as if the history were empty.
+Return both as booleans in one JSON object. Never use the history to allow standalone speech.
+"""
+REPLY_RULES = RULES.replace('Return ONLY {"blocked": true} or {"blocked": false}.\n', "") + SPEECH_CHECK
+
+# Bump for semantic changes to the local decoding or matching algorithm. Prompt,
+# pattern and model changes also invalidate previous approvals automatically.
+POLICY_VERSION = sha256(json.dumps([
+    "moderation-v1", RULES, REPLY_RULES, _SUBSTITUTIONS,
+    *[p.pattern for p in (_TERM_PATTERN, _SHORT_TERMS, _JAPANESE, *_ATTACKS)],
+], ensure_ascii=False).encode()).hexdigest()
+
+
+def profile_text(profile):
+    return json.dumps({"name": profile["name"], "persona": profile["persona"]},
+                      ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _approval(purpose, object_id, revision, text):
+    data = [POLICY_VERSION, providers.moderation_configuration(), purpose, object_id, revision, text]
+    return sha256(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
+def profile_approval(character_id, text):
+    return _approval("persona", character_id, None, text)
+
+
+def memory_approval(conversation_id, count, text):
+    return _approval("memory", conversation_id, count, text)
+
+
+def speech_approval(message_id, revision, text, allowed):
+    return _approval("standalone speech" if allowed else "blocked standalone speech", message_id, revision, text)
+
+
+async def assess_reply(text, history):
+    if locally_blocked(text):
+        return True, True
+    result, _ = await providers.json(
+        REPLY_RULES,
+        [{"role": "user", "content": json.dumps(
+            {"direction": "output", "context": history[-6000:], "text": text}, ensure_ascii=False,
+        )}],
+        temperature=0.0,
+        purpose="moderation",
+    )
+    blocked, speech_blocked = result.get("blocked"), result.get("speech_blocked")
+    if not isinstance(blocked, bool) or not isinstance(speech_blocked, bool):
+        raise HTTPException(503, "Não foi possível verificar a segurança da resposta. Tente novamente.")
+    return blocked, speech_blocked

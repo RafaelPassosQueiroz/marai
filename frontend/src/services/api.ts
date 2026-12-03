@@ -6,8 +6,10 @@ import type {
     Conversation,
     Language,
     Level,
+    MessagePage,
     Scene,
     Speech,
+    SpeechStream,
     User,
 } from '../models/types';
 import type { TranslationLanguage, TranslationResult } from '../models/translation';
@@ -35,16 +37,35 @@ export class ApiError extends Error {
     }
 }
 
-async function request<T>(path: string, method = 'GET', data?: unknown): Promise<T> {
+interface RequestOptions {
+    timeout?: number;
+    signal?: AbortSignal;
+    interaction?: string;
+    stream?: boolean;
+}
+
+async function request<T>(path: string, method = 'GET', data?: unknown, options: RequestOptions = {}): Promise<T> {
     const isForm = data instanceof FormData;
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 240_000);
+    const abort = () => controller.abort();
+    if (options.signal?.aborted) abort();
+    options.signal?.addEventListener('abort', abort, { once: true });
+    const timer = setTimeout(abort, options.timeout ?? 60_000);
+    const release = () => {
+        clearTimeout(timer);
+        options.signal?.removeEventListener('abort', abort);
+    };
+    let streaming = false;
+    const headers = new Headers();
+    if (data && !isForm) headers.set('Content-Type', 'application/json');
+    if (options.stream) headers.set('Accept', 'application/x-ndjson');
+    if (options.interaction) headers.set('X-Marai-Interaction', options.interaction);
     try {
         const response = await fetch(`${API_BASE_URL}/api${path}`, {
             method,
             credentials: 'include',
             signal: controller.signal,
-            headers: data && !isForm ? { 'Content-Type': 'application/json' } : undefined,
+            headers,
             body: data ? (isForm ? data : JSON.stringify(data)) : undefined,
         }).catch(() => {
             const message = controller.signal.aborted
@@ -52,6 +73,11 @@ async function request<T>(path: string, method = 'GET', data?: unknown): Promise
                 : 'Não foi possível conectar. Confira se o Marai está em execução e tente novamente.';
             throw new ApiError(message, 0, true);
         });
+        if (response.ok && options.stream && response.body &&
+                response.headers.get('Content-Type')?.includes('application/x-ndjson')) {
+            streaming = true;
+            return { stream: response.body, release } as T;
+        }
         let payload: { detail?: unknown } | null = null;
         try {
             payload = await response.json();
@@ -65,7 +91,10 @@ async function request<T>(path: string, method = 'GET', data?: unknown): Promise
                 window.dispatchEvent(new Event('marai:unauthorized'));
             const detail = typeof payload?.detail === 'string' ? payload.detail : '';
             const retryable = !detail && [500, 502, 503, 504, 520, 521, 522, 523, 524].includes(response.status);
-            const retryAfter = response.status === 409 ? Number(response.headers.get('Retry-After')) : 0;
+            const retryHeader = response.headers.get('Retry-After');
+            const retryAfter = retryHeader && [409, 429, 503].includes(response.status)
+                ? Number(retryHeader) || (Date.parse(retryHeader) - Date.now()) / 1000
+                : 0;
             const fallback = response.status >= 500
                 ? 'O servidor não conseguiu concluir a solicitação. Tente novamente.'
                 : 'Confira os campos e tente novamente.';
@@ -78,7 +107,7 @@ async function request<T>(path: string, method = 'GET', data?: unknown): Promise
         }
         return payload as T;
     } finally {
-        clearTimeout(timer);
+        if (!streaming) release();
     }
 }
 
@@ -105,15 +134,18 @@ export const api = {
             character.id ? `/characters/${character.id}` : '/characters',
             character.id ? 'PUT' : 'POST',
             character,
+            { timeout: 180_000 },
         ),
     surprise: (language: Language) =>
-        request<Pick<Character, 'name' | 'persona'>>('/characters/surprise', 'POST', { language }),
+        request<Pick<Character, 'name' | 'persona'>>('/characters/surprise', 'POST', { language }, { timeout: 120_000 }),
     conversations: () => request<Conversation[]>('/conversations'),
-    conversation: (id: string) => request<Conversation>(`/conversations/${id}`),
+    conversation: (id: string, options?: RequestOptions) => request<Conversation>(`/conversations/${id}?limit=40`, 'GET', undefined, options),
+    history: (id: string, before: number, signal?: AbortSignal) =>
+        request<MessagePage>(`/conversations/${id}/messages?before=${before}`, 'GET', undefined, { signal }),
     createConversation: (character_id: string, language: Language, level: Level, scene: Scene) =>
         request<Conversation>('/conversations', 'POST', { character_id, language, level, scene }),
     rename: (id: string, title: string) =>
-        request<Conversation>(`/conversations/${id}`, 'PATCH', { title }),
+        request<Conversation>(`/conversations/${id}?limit=40`, 'PATCH', { title }),
     remove: (id: string) => request(`/conversations/${id}`, 'DELETE'),
     turn: (
         id: string,
@@ -121,18 +153,20 @@ export const api = {
         text: string,
         expected_version: number,
         request_id: string,
+        options?: RequestOptions,
     ) =>
-        request<Conversation>(`/conversations/${id}/turn`, 'POST', {
+        request<Conversation>(`/conversations/${id}/turn?incremental=true`, 'POST', {
             action,
             text,
             expected_version,
             request_id,
-        }),
-    transcribe: (id: string, audio: Blob) => {
+        }, options),
+    transcribe: (id: string, audio: Blob, options?: RequestOptions) => {
         const form = new FormData();
         form.append('audio', audio, 'recording.webm');
-        return request<{ text: string }>(`/conversations/${id}/transcribe`, 'POST', form);
+        return request<{ text: string }>(`/conversations/${id}/transcribe`, 'POST', form, options);
     },
-    speech: (conversation: string, message: string) =>
-        request<Speech>(`/conversations/${conversation}/messages/${message}/speech`, 'POST'),
+    speech: (conversation: string, message: string, revision?: number, options?: RequestOptions) =>
+        request<Speech | SpeechStream>(`/conversations/${conversation}/messages/${message}/speech${revision === undefined ? '' : `?revision=${revision}`}`,
+            'POST', undefined, { stream: true, timeout: 75_000, ...options }),
 };

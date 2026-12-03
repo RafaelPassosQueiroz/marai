@@ -1,6 +1,8 @@
 import sys
 from pathlib import Path
+from typing import Literal
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -19,6 +21,16 @@ class Settings(BaseSettings):
     gemini_tts_model: str = "gemini-3.8-flash-lite-tts"
     groq_model: str = "openai/gpt-oss-120b"
     groq_stt_model: str = "whisper-large-v3-turbo"
+    generation_provider: Literal["gemini", "groq"] = "gemini"
+    moderation_provider: Literal["gemini", "groq"] = "gemini"
+    summary_provider: Literal["gemini", "groq"] = "gemini"
+    gemini_moderation_model: str = ""
+    groq_moderation_model: str = ""
+    gemini_summary_model: str = ""
+    groq_summary_model: str = ""
+    llm_attempt_seconds: int = Field(55, ge=5, le=90)
+    turn_deadline_seconds: int = Field(120, ge=20, le=180)
+    diagnostics_sample_percent: int = Field(0, ge=0, le=5)
     tts_provider: str = "edge"
     frontend_url: str = "http://localhost:5173"
     cookie_secure: bool = False

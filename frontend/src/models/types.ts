@@ -73,6 +73,11 @@ export interface Message {
     revision: number;
     created_at: string;
     blocked?: boolean;
+    sequence?: number;
+}
+export interface MessagePage {
+    messages: Message[];
+    history_before: number | null;
 }
 export interface Conversation {
     id: string;
@@ -83,6 +88,9 @@ export interface Conversation {
     level: Level;
     scene: Scene;
     messages?: Message[];
+    history_before?: number | null;
+    delta?: boolean;
+    voice_version?: string;
     version: number;
     awaiting_user?: boolean;
     created_at: string;
@@ -106,6 +114,10 @@ export interface Speech {
     timings: { start: number; end: number; text: string }[];
     provider: string;
     voice: string;
+}
+export interface SpeechStream {
+    stream: ReadableStream<Uint8Array>;
+    release: () => void;
 }
 export type ConversationState =
     | 'idle'
