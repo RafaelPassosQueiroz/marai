@@ -40,7 +40,7 @@ def test_home_reads_use_one_live_query_and_preserve_payloads(client, ai):
             query = queries[0]
             assert "sessions.token_hash" in query and "current_timestamp" in query
             assert all(field not in query for field in (
-                "password_hash", "google_sub", "messages.", "summary", "pending_token",
+                "password_hash", "messages.", "summary", "pending_token",
             ))
         client.cookies.clear()
         queries.clear()

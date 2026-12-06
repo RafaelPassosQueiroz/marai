@@ -66,7 +66,7 @@ O projeto tem foco na **prática natural de conversação**: não oferece pontua
 | Frontend | React 19, TypeScript, Vite, CSS, SVG, Lucide React |
 | Backend | Python 3.12+, FastAPI, Uvicorn, Pydantic |
 | Banco de dados | PostgreSQL, SQLAlchemy, Alembic |
-| Autenticação | Argon2id, cookies de sessão HttpOnly, OAuth Google opcional e códigos por e-mail via Brevo |
+| Autenticação | Argon2id, cookies de sessão HttpOnly e códigos por e-mail via Brevo |
 | IA conversacional | Google Gemini, com Groq como alternativa |
 | Reconhecimento de voz | Whisper via Groq |
 | Síntese de voz | Edge TTS e Gemini TTS opcional |
@@ -146,7 +146,6 @@ Se estiver usando npm, substitua os dois últimos comandos por `npm test` e `npm
 - **Nunca publique** o arquivo `.env`, chaves Gemini/Groq, senhas, tokens ou credenciais do Aiven.
 - Cada desenvolvedor que executar a versão local deve fornecer **suas próprias chaves de API**.
 - Áudio e mensagens são enviados aos serviços externos necessários para IA, transcrição, voz e tradução; o Marai não é inteiramente offline.
-- O login com Google requer credenciais OAuth independentes das chaves Gemini e Groq.
 - O DeepL API Developer tem uma cota gratuita acumulada de 1 milhão de caracteres, sem renovação. Envie apenas textos sem dados pessoais ao tradutor.
 - O projeto atualmente funciona em **ambiente local**; disponibilizá-lo publicamente exige configuração de HTTPS, autenticação, origens permitidas e limites de uso.
 
@@ -197,7 +196,7 @@ Marai emphasizes **open-ended conversation practice**, not grading, tests, or au
 | Frontend | React 19, TypeScript, Vite, CSS, SVG, Lucide React |
 | Backend | Python 3.12+, FastAPI, Uvicorn, Pydantic |
 | Database | PostgreSQL, SQLAlchemy, Alembic |
-| Authentication | Argon2id, HttpOnly session cookies, optional Google OAuth, email codes via Brevo |
+| Authentication | Argon2id, HttpOnly session cookies, email codes via Brevo |
 | Conversational AI | Google Gemini with Groq fallback |
 | Speech-to-text | Whisper via Groq |
 | Text-to-speech | Edge TTS, optional Gemini TTS |
@@ -261,7 +260,6 @@ With npm, use `npm test` and `npm run build` instead of the pnpm commands. Autom
 - **Never commit** `.env`, API keys, database passwords, or access tokens.
 - Local installations require developers to configure **their own AI API keys**.
 - AI, speech, and translation features rely on external providers; the application is not fully offline.
-- Google sign-in requires separate OAuth credentials.
 - DeepL API Developer has a free lifetime quota of 1 million characters. Submit only text without personal data to the translator.
 - The application currently runs **locally**; public deployment requires additional HTTPS, origin, cookie, and rate-limiting configuration.
 

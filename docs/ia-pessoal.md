@@ -94,7 +94,7 @@ Push-Location backend
 try {
     ..\.venv\Scripts\python.exe -m alembic current
     if ($LASTEXITCODE) { throw 'Falha ao consultar a revisão' }
-    ..\.venv\Scripts\python.exe -m alembic upgrade 005
+    ..\.venv\Scripts\python.exe -m alembic upgrade 006
     if ($LASTEXITCODE) { throw 'Falha na migration' }
     ..\.venv\Scripts\python.exe -m alembic current
 } finally {
@@ -189,3 +189,12 @@ No teste de dois scripts no Wrangler local, o primeiro uso de AES-GCM, construç
 Antes de publicar a API atualizada, o responsável deverá publicar o Worker privado usando wrangler-password.jsonc, no mesmo plano Workers Free e na mesma conta. Ele não precisa de Secrets, domínio, rotas públicas ou banco externo. O comando já está incluído no procedimento acima. workers.dev e URLs de preview ficam desabilitados nesse script. Não há migration Alembic adicional nesta revisão. A declaração new_sqlite_classes refere-se ao namespace do novo Durable Object, criado somente quando o responsável publicar sua configuração.
 
 A validação remota que emite Python startup exceeded memory limits não foi executada, pois esta tarefa não autoriza publicação. O runtime local inicializou e executou as funcionalidades exercitadas, mas esses resultados não garantem a aceitação remota nem a ausência de limites de CPU em condições reais. Os limites gratuitos continuam sendo agregados por conta. [Snapshots Python](https://developers.cloudflare.com/workers/languages/python/how-python-workers-work/) · [Limites Workers](https://developers.cloudflare.com/workers/platform/limits/) · [Durable Objects no Free](https://developers.cloudflare.com/durable-objects/platform/pricing/)
+
+
+## Autenticação por e-mail
+
+O acesso ao Marai utiliza cadastro e login por e-mail e senha. As rotas de login Google, o middleware de sessão OAuth e suas configurações foram removidos. O OpenRouter continua usando seu fluxo próprio de autorização para conectar a IA pessoal, e a integração Gemini permanece disponível.
+
+Contas existentes sem senha podem utilizar Esqueci minha senha para receber um código no e-mail cadastrado e definir uma senha. A confirmação exige o código temporário de uso único, mantém a identidade da conta e revoga sessões anteriores. A revisão Alembic 006 remove somente a antiga coluna google_sub. Ela deve ser aplicada pelo responsável após backup. A reversão da estrutura não recupera os identificadores externos removidos. Os comandos deste guia que fixavam a revisão 005 devem usar a revisão 006 para esta versão.
+
+As configurações GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI e OAUTH_STATE_SECRET deixaram de ser lidas pela aplicação. Os Secrets antigos podem ser excluídos manualmente do dashboard. O cliente de login Google Cloud também pode ser revogado manualmente se não for utilizado por outra aplicação.

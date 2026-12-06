@@ -3,8 +3,7 @@ import logging
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import RedirectResponse
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete
 from sqlalchemy.orm import Session as DBSession
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from ..config import IS_WORKER, settings
@@ -49,30 +48,6 @@ logger = logging.getLogger(__name__)
 EMAIL_UNAVAILABLE = "Não foi possível enviar o e-mail agora. Tente novamente em instantes."
 EMAIL_IN_USE = "Já existe uma conta com esse e-mail. Entre na sua conta."
 
-google_enabled = bool(
-    settings.google_client_id
-    and settings.google_client_secret
-    and (not IS_WORKER or settings.oauth_state_secret)
-)
-class GoogleOAuth:
-    @property
-    def google(self):
-        # Preserve the SDK's Rust seeding hook before Authlib imports hashes.
-        import cryptography.exceptions
-        from authlib.integrations.starlette_client import OAuth
-
-        registry = OAuth()
-        registry.register(
-            name="google",
-            client_id=settings.google_client_id,
-            client_secret=settings.google_client_secret,
-            server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
-            client_kwargs={"scope": "openid email profile"},
-        )
-        return registry.google
-
-
-oauth = GoogleOAuth()
 router = APIRouter()
 
 
@@ -228,10 +203,10 @@ async def send_recovery(scope, email: str):
         key = auth_code_secret()
         with database_session(scope) as db:
             user = user_by_email(db, email)
-            if user is None or not user.password_hash:
+            if user is None:
                 return
             account = lock_user(db, user.id)
-            if account is None or not account.password_hash:
+            if account is None:
                 return
             recipient = normalize_email(account.email)
             delivery = issue_code(db, account.id, RESET_PASSWORD, key)
@@ -280,7 +255,7 @@ async def reset_password(
     password_hash = await password_work(request, hasher.hash, data.password)
     user = lock_user(db, user_id)
     current = locked_code(db, RESET_PASSWORD, user_id=user_id) if user else None
-    if user is None or not user.password_hash or current is None or current.id != code_id:
+    if user is None or current is None or current.id != code_id:
         raise HTTPException(400, INVALID_CODE)
     user.password_hash = password_hash
     # A successful reset also proves control of the mailbox, and revokes every old session.
@@ -291,77 +266,3 @@ async def reset_password(
     db.commit()
     clear_session_cookie(response)
     return {"ok": True}
-
-
-@router.get("/api/auth/google")
-async def google_login(request: Request):
-    if not google_enabled:
-        raise HTTPException(
-            503,
-            "O login Google precisa de GOOGLE_CLIENT_ID e GOOGLE_CLIENT_SECRET."
-            + (" No Worker, configure também OAUTH_STATE_SECRET." if IS_WORKER else ""),
-        )
-    redirect_uri = settings.google_redirect_uri
-    if IS_WORKER:
-        redirect_uri = str(request.url_for("google_callback"))
-    return await oauth.google.authorize_redirect(request, redirect_uri)
-
-
-@router.get("/api/auth/google/callback")
-async def google_callback(request: Request, db: DBSession = Depends(get_db)):
-    if not google_enabled:
-        raise HTTPException(503, "Login Google ainda não configurado.")
-    frontend = "/" if IS_WORKER else settings.frontend_url.rstrip("/") + "/"
-    try:
-        token = await oauth.google.authorize_access_token(request)
-        info = token["userinfo"]
-        subject = info["sub"]
-        if (
-            info.get("email_verified") is not True
-            or not isinstance(subject, str)
-            or not 1 <= len(subject) <= 255
-        ):
-            raise ValueError()
-        email = normalize_email(info["email"])
-        authoritative = email.endswith("@gmail.com") or bool(info.get("hd"))
-    except Exception:
-        return RedirectResponse(frontend + "?auth_error=google")
-    google_account = select(User, func.now()).where(User.google_sub == subject)
-    user = db.scalar(google_account)
-    created = False
-    if not user:
-        # Do not silently link an existing password account from an OAuth callback.
-        if user_by_email(db, email):
-            return RedirectResponse(frontend + "?auth_error=existing")
-        user = User(
-            name=(info.get("name") or "Amigo")[:80],
-            email=email,
-            google_sub=subject,
-            email_verified_at=now() if authoritative else None,
-        )
-        db.add(user)
-        try:
-            db.commit()
-            created = True
-        except IntegrityError:
-            db.rollback()
-            user = db.scalar(google_account)
-            if user is None:
-                return RedirectResponse(frontend + "?auth_error=existing")
-    if not created:
-        user = lock_user(db, user.id)
-        if user is None:
-            return RedirectResponse(frontend + "?auth_error=google")
-        if (
-            not user.email_verified
-            and not user.password_hash
-            and authoritative
-            and normalize_email(user.email) == email
-        ):
-            user.email_verified_at = now()
-            invalidate_codes(db, user.id, VERIFY_EMAIL)
-    response = RedirectResponse(frontend)
-    establish_session(db, user, response)
-    if created and not user.email_verified:
-        await initial_verification(db, user)
-    return response

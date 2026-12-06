@@ -49,10 +49,6 @@ class Settings(BaseSettings):
     gemini_cooldown_seconds: int = 300
     max_audio_seconds: int = 120
     max_audio_bytes: int = 8_388_608
-    google_client_id: str = ""
-    google_client_secret: str = ""
-    google_redirect_uri: str = "http://localhost:8001/api/auth/google/callback"
-    oauth_state_secret: str = ""
     auth_code_secret: str = ""
     brevo_api_key: str = ""
     brevo_from_email: str = ""
@@ -65,7 +61,7 @@ if IS_WORKER:
 
     # The request supplies the origin and the Hyperdrive connection. Read
     # application settings from bindings so imports can be snapshotted.
-    local_only = {"database_url", "frontend_url", "cookie_secure", "google_redirect_uri"}
+    local_only = {"database_url", "frontend_url", "cookie_secure"}
     worker_values = {
         name: value
         for name in Settings.model_fields

@@ -17,8 +17,6 @@ dependencies = [
     "httpx>=0.28,<1",
     "python-multipart>=0.0.20,<1",
     "mutagen>=1.47,<2",
-    "authlib>=1.4,<2",
-    "itsdangerous>=2.2,<3",
     "workers-runtime-sdk==1.9.7",
 ]
 

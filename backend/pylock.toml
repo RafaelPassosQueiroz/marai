@@ -41,11 +41,6 @@ version = "0.31.0"
 wheels = [{ url = "https://cdn.jsdelivr.net/pyodide/v314.0.7/full/asyncpg-0.31.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl", hashes = { sha256 = "32b4a4ea601ac68af6e8b78de2252e4bcf6c17101607556f63d034c642e8455b" } }]
 
 [[packages]]
-name = "authlib"
-version = "1.9.10"
-wheels = [{ url = "https://files.pythonhosted.org/packages/b9/93/a93953ac475b32552eed564d40632ff0ce1db4241a52d9cdcb16ae0480b7/authlib-1.9.10-py2.py3-none-any.whl", upload-time = 2026-11-20T09:31:57Z, size = 267693, hashes = { sha256 = "c62d10e1b23945c6d4c578a16170bfefe4879bd23d4be62edea494993dce70aa" } }]
-
-[[packages]]
 name = "cffi"
 version = "2.0.0"
 wheels = [{ url = "https://cdn.jsdelivr.net/pyodide/v314.0.7/full/cffi-2.0.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl", hashes = { sha256 = "9ae1a61096321cef7248e02293f42d000fa87b73a3e795705a2444290590459d" } }]
@@ -82,16 +77,6 @@ wheels = [
 name = "idna"
 version = "3.20"
 wheels = [{ url = "https://files.pythonhosted.org/packages/58/a2/bb081bab032533a855d44de1d56f8e8426114ff1ba5d1f07a438a0a654f8/idna-3.20-py3-none-any.whl", upload-time = 2026-09-17T14:11:03Z, size = 69583, hashes = { sha256 = "ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c" } }]
-
-[[packages]]
-name = "itsdangerous"
-version = "2.2.0"
-wheels = [{ url = "https://files.pythonhosted.org/packages/04/96/92447566d16df59b2a776c0fb82dbc4d9e07cd95062562af01e408583fc4/itsdangerous-2.2.0-py3-none-any.whl", upload-time = 2024-04-16T21:28:14Z, size = 16234, hashes = { sha256 = "c6242fc49e35958c8b15141343aa660db5fc54d4f13a1db01a3f5891b98700ef" } }]
-
-[[packages]]
-name = "joserfc"
-version = "1.8.0"
-wheels = [{ url = "https://files.pythonhosted.org/packages/5e/7e/7ffaae13415e8f51c8e8d5d1845f2de7a27ebf2717e97a38d7e7446d6030/joserfc-1.8.0-py3-none-any.whl", upload-time = 2026-11-03T10:45:56Z, size = 73147, hashes = { sha256 = "176b836ac7ed9a46a88629e24076314b475f33a75d0bad7f26146e572eed7c79" } }]
 
 [[packages]]
 name = "mutagen"

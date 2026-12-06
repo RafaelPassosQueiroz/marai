@@ -73,7 +73,7 @@ class Default(WorkerEntrypoint):
                 headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
             )
 
-        # Use the effective Worker URL for origin checks and OAuth callbacks.
+        # Use the effective Worker URL for origin checks.
         host = urlsplit(request.url).netloc.encode("ascii")
 
         async def worker_app(scope, receive, send):

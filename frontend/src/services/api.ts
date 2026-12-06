@@ -24,7 +24,6 @@ const API_BASE_URL =
     import.meta.env.MODE === 'cloudflare'
         ? ''
         : (import.meta.env.VITE_API_BASE_URL ?? '').replace(/\/+$/, '');
-export const googleLoginUrl = `${API_BASE_URL}/api/auth/google`;
 
 export class ApiError extends Error {
     constructor(

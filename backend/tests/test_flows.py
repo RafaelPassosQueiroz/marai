@@ -248,11 +248,6 @@ def test_validation_limits_and_cross_origin_protection(client, ai):
     )
 
 
-def test_google_unconfigured_returns_clear_error(client):
-    assert client.get("/api/config").json()["google_enabled"] is False
-    assert client.get("/api/auth/google").status_code == 503
-
-
 def test_long_context_is_summarized_without_deleting_originals(client, ai, monkeypatch):
     from app.database import get_db
     from app.main import app

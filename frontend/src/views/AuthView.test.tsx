@@ -18,7 +18,7 @@ beforeEach(() => {
     root = createRoot(container);
     history.replaceState(null, '', '/marai/');
     vi.spyOn(api, 'config').mockResolvedValue({
-        google_enabled: true, max_audio_seconds: 120, max_audio_bytes: 8_388_608,
+        max_audio_seconds: 120, max_audio_bytes: 8_388_608,
         ai_configured: true,
     });
     vi.spyOn(api, 'me').mockRejectedValue(new ApiError('Entre na sua conta.', 401));
@@ -150,7 +150,7 @@ it('validates matching passwords and returns to login after a code-based passwor
 
 it('connects a personal key from the home invitation without persisting or displaying it', async () => {
     vi.mocked(api.me).mockResolvedValue(verifiedUser);
-    vi.mocked(api.config).mockResolvedValue({google_enabled: true, max_audio_seconds: 120, max_audio_bytes: 1000,
+    vi.mocked(api.config).mockResolvedValue({max_audio_seconds: 120, max_audio_bytes: 1000,
         ai_configured: true, personal_ai: true});
     const status = { enabled: true, gemini: true, speechify: true, oauth: true, connected: [] as string[],
         selected: {chat: 'shared', transcription: 'shared'}, shared_chat: true, shared_transcription: true, shared_voice: false };
@@ -176,7 +176,7 @@ it('connects a personal key from the home invitation without persisting or displ
 it('keeps the home AI notice visible after a previous dismissal and return from settings', async () => {
     localStorage.setItem('marai:ai-hint:' + verifiedUser.id, '1');
     vi.mocked(api.me).mockResolvedValue(verifiedUser);
-    vi.mocked(api.config).mockResolvedValue({google_enabled: true, max_audio_seconds: 120, max_audio_bytes: 1000,
+    vi.mocked(api.config).mockResolvedValue({max_audio_seconds: 120, max_audio_bytes: 1000,
         ai_configured: true, personal_ai: true});
     vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: true, speechify: true, oauth: true,
         connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
@@ -192,7 +192,7 @@ it('keeps the home AI notice visible after a previous dismissal and return from 
 
 it('opens authorization in a new tab synchronously and refreshes status when returning', async () => {
     vi.mocked(api.me).mockResolvedValue(verifiedUser);
-    vi.mocked(api.config).mockResolvedValue({google_enabled: true, max_audio_seconds: 120, max_audio_bytes: 1000,
+    vi.mocked(api.config).mockResolvedValue({max_audio_seconds: 120, max_audio_bytes: 1000,
         ai_configured: true, personal_ai: true});
     const status = vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: true, speechify: true,
         oauth: true, connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
@@ -217,7 +217,7 @@ it('opens authorization in a new tab synchronously and refreshes status when ret
 
 it('expands every provider independently and keeps key fields editable when connection is unavailable', async () => {
     vi.mocked(api.me).mockResolvedValue(verifiedUser);
-    vi.mocked(api.config).mockResolvedValue({google_enabled: true, max_audio_seconds: 120, max_audio_bytes: 1000,
+    vi.mocked(api.config).mockResolvedValue({max_audio_seconds: 120, max_audio_bytes: 1000,
         ai_configured: true, personal_ai: true});
     vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: false, speechify: false, oauth: false,
         connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
@@ -245,4 +245,17 @@ it('expands every provider independently and keeps key fields editable when conn
     await act(async () => gemini.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles:true, cancelable:true})));
     expect(connect).not.toHaveBeenCalled();
     expect(gemini.querySelector<HTMLButtonElement>('button[type=submit], form button')?.disabled).toBe(true);
+});
+
+it('offers email authentication without Google sign-in or configuration controls', async () => {
+    await render();
+    expect(container.querySelector('input[type=email]')).not.toBeNull();
+    expect(container.querySelector('input[type=password]')).not.toBeNull();
+    expect(container.querySelector('.google')).toBeNull();
+    expect(container.querySelector('a[href*="/auth/google"]')).toBeNull();
+    expect(container.textContent).not.toContain('ou continue com');
+    await click('Já tenho conta');
+    expect(button('Entrar no Marai')).toBeDefined();
+    expect(button('Esqueci minha senha')).toBeDefined();
+    expect(container.textContent).not.toContain('Google');
 });

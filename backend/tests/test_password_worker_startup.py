@@ -12,7 +12,7 @@ def test_password_primitives_import_without_http_stack():
             "from app.passwords import hasher, verify_password",
             "assert hasher.hash.__name__ == 'hash'",
             "assert verify_password.__name__ == 'verify_password'",
-            "assert not any(name in sys.modules for name in ('fastapi', 'sqlalchemy', 'pydantic', 'authlib', 'argon2'))",
+            "assert not any(name in sys.modules for name in ('fastapi', 'sqlalchemy', 'pydantic', 'argon2'))",
         ])],
         cwd=Path(__file__).resolve().parents[1],
         check=True,

@@ -168,7 +168,7 @@ def locked_code(db, purpose: str, *, user_id: str | None = None, email: str | No
     )
     if user_id is None:
         query = query.join(User, User.id == AuthCode.user_id).where(
-            normalized_email_column(User.email) == email, User.password_hash.is_not(None),
+            normalized_email_column(User.email) == email,
         )
     else:
         query = query.where(AuthCode.user_id == user_id)

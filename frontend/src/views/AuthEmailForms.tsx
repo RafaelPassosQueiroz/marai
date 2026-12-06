@@ -212,7 +212,7 @@ export function PasswordRecoveryForm({
                 {sentTo ? (
                     <>
                         <p className="info" role="status">
-                            Se houver uma conta com senha para <strong>{sentTo}</strong>, o código
+                            Se houver uma conta para <strong>{sentTo}</strong>, o código
                             chegará por e-mail. Ele vale por 10 minutos. Confira a pasta de spam.
                         </p>
                         <CodeField code={code} onChange={setCode} />

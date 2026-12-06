@@ -138,7 +138,7 @@ Os dados do PostgreSQL ficam num **volume nomeado do Docker**, identificado nest
 
 O navegador guarda localmente uma preferência de movimento reduzido. O áudio gravado não fica guardado como arquivo de conversa no PostgreSQL. Os registros de mensagens e os arquivos de áudio têm destinos e durações diferentes, conforme descrito acima.
 
-O login normal usa e-mail e senha. O login Google é opcional e requer credenciais próprias de login Google; as chaves Gemini e Groq não ativam esse recurso.
+O login usa e-mail e senha. Contas antigas sem senha podem definir uma senha pelo fluxo de recuperação por e-mail.
 
 ## O que é o Docker e por que precisa estar aberto
 
