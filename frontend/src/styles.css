@@ -4175,8 +4175,13 @@ em {
 .ai-service-status dt { font-size: 14px; color: var(--muted); margin-bottom: 8px; }
 .ai-service-status dd { margin: 0; font-weight: 600; line-height: 1.5; }
 .ai-provider-list { display: grid; gap: 28px; }
-.ai-provider-card { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 30px; display: grid; gap: 22px; min-width: 0; }
-.ai-provider-header { display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.ai-provider-card { background: #fff; border: 1px solid var(--line); border-radius: var(--radius); padding: 30px; min-width: 0; }
+.ai-provider-header { display: flex; gap: 16px; align-items: center; flex-wrap: wrap; cursor: pointer; list-style: none; }
+.ai-provider-header::-webkit-details-marker { display: none; }
+.ai-provider-header:focus-visible { outline: 3px solid var(--blue); outline-offset: 8px; border-radius: 8px; }
+.ai-provider-content { display: grid; gap: 22px; padding-top: 22px; }
+.ai-provider-chevron { flex-shrink: 0; margin-left: auto; }
+.ai-provider-card[open] > summary .ai-provider-chevron { transform: rotate(180deg); }
 .ai-provider-header h3 { font-size: 25px; margin: 0; }
 .ai-connection-status { font-size: 14px; color: var(--muted); }
 .ai-connect-steps { display: grid; gap: 28px; }
@@ -4200,6 +4205,7 @@ em {
     .settings-page { padding: 76px 20px 40px; gap: 24px; }
     .ai-service-status { grid-template-columns: 1fr; gap: 10px; }
     .ai-provider-card { padding: 22px 18px; }
+    .ai-provider-header .ai-connection-status { order: 2; flex-basis: 100%; }
     .ai-connect-steps .button { width: 100%; }
     .ai-invitation { margin-bottom: 28px; padding: 20px; }
 }
