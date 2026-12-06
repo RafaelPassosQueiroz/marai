@@ -214,3 +214,35 @@ it('opens authorization in a new tab synchronously and refreshes status when ret
     await act(async () => window.dispatchEvent(new Event('focus')));
     expect(status.mock.calls.length).toBeGreaterThan(count);
 });
+
+it('expands every provider independently and keeps key fields editable when connection is unavailable', async () => {
+    vi.mocked(api.me).mockResolvedValue(verifiedUser);
+    vi.mocked(api.config).mockResolvedValue({google_enabled: true, max_audio_seconds: 120, max_audio_bytes: 1000,
+        ai_configured: true, personal_ai: true});
+    vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: false, speechify: false, oauth: false,
+        connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
+    const connect = vi.spyOn(api, 'aiConnect');
+    await render();
+    await click('Configurar minha IA');
+    const cards = Array.from(container.querySelectorAll<HTMLDetailsElement>('.ai-provider-card'));
+    expect(cards).toHaveLength(4);
+    for (const card of cards) {
+        expect(card.open).toBe(false);
+        await act(async () => card.querySelector('summary')!.click());
+        expect(card.open).toBe(true);
+        const input = card.querySelector<HTMLInputElement>('input');
+        if (input) {
+            expect(input.disabled).toBe(false);
+            expect(input.readOnly).toBe(false);
+            await fill('#' + input.id, 'simulated-pasted-value');
+        }
+        await act(async () => card.querySelector('summary')!.click());
+        expect(card.open).toBe(false);
+        await act(async () => card.querySelector('summary')!.click());
+        if (input) expect(input.value).toBe('simulated-pasted-value');
+    }
+    const gemini = cards[0];
+    await act(async () => gemini.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles:true, cancelable:true})));
+    expect(connect).not.toHaveBeenCalled();
+    expect(gemini.querySelector<HTMLButtonElement>('button[type=submit], form button')?.disabled).toBe(true);
+});
