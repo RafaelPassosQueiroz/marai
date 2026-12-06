@@ -65,6 +65,18 @@ async function openRecovery() {
     await click('Enviar código de recuperação');
 }
 
+it('explains personal AI availability without requesting Google access or credentials', async () => {
+    vi.mocked(api.me).mockResolvedValue(verifiedUser);
+    const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected request'));
+    await render();
+    await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Minha conta e configurações"]')!.click());
+    const section = container.querySelector('[role="dialog"] section[aria-labelledby="personal-ai-heading"]');
+    expect(section?.querySelector('h3')?.textContent).toBe('Minha Inteligência Artificial');
+    expect(section?.textContent).toContain('indisponível');
+    expect(section?.querySelector('input, button, a, form, iframe')).toBeNull();
+    expect(network).not.toHaveBeenCalled();
+});
+
 it('gates the app after registration and preserves leading zeroes in the confirmation code', async () => {
     vi.spyOn(api, 'register').mockResolvedValue({ ...user, verification_email_sent: true });
     vi.spyOn(api, 'verifyEmail').mockResolvedValue(verifiedUser);
@@ -134,4 +146,30 @@ it('validates matching passwords and returns to login after a code-based passwor
     expect(api.resetPassword).toHaveBeenCalledWith(user.email, code, 'nova-senha-123', 'nova-senha-123');
     expect(container.textContent).toContain('Senha atualizada. Entre com a nova senha.');
     expect(container.querySelector('.app-shell')).toBeNull();
+});
+
+it('connects a personal key from the home invitation without persisting or displaying it', async () => {
+    vi.mocked(api.me).mockResolvedValue(verifiedUser);
+    vi.mocked(api.config).mockResolvedValue({google_enabled: true, max_audio_seconds: 120, max_audio_bytes: 1000,
+        ai_configured: true, personal_ai: true});
+    const status = { enabled: true, gemini: true, speechify: true, oauth: true, connected: [] as string[],
+        selected: {chat: 'shared', transcription: 'shared'}, shared_chat: true, shared_transcription: true, shared_voice: false };
+    vi.spyOn(api, 'aiStatus').mockImplementation(async () => status);
+    const connected = vi.spyOn(api, 'aiConnect').mockImplementation(async () => {
+        status.connected = ['gemini'];
+        status.selected.chat = 'gemini';
+        return {ok:true};
+    });
+    await render();
+    await click('Configurar minha IA');
+    const card = container.querySelector<HTMLDetailsElement>('.personal-ai details')!;
+    card.open = true;
+    await fill('.personal-ai input[type=password]', 'simulated-private-value');
+    await act(async () => card.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles:true, cancelable:true})));
+    expect(connected).toHaveBeenCalledWith('gemini','simulated-private-value');
+    expect(card.querySelector('input')!.value).toBe('');
+    expect(container.textContent).toContain('Gemini pessoal');
+    expect(container.textContent).not.toContain('simulated-private-value');
+    expect(JSON.stringify(localStorage)).not.toContain('simulated-private-value');
+    expect(JSON.stringify(sessionStorage)).not.toContain('simulated-private-value');
 });

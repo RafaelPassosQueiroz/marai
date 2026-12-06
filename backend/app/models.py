@@ -67,6 +67,31 @@ class Session(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class AiCredential(Base):
+    __tablename__ = "ai_credentials"
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    provider: Mapped[str] = mapped_column(String(16), primary_key=True)
+    disabled: Mapped[bool] = mapped_column(default=False)
+    sealed: Mapped[str] = mapped_column(Text)
+    version: Mapped[str] = mapped_column(String(32))
+    revision: Mapped[str] = mapped_column(String(36))
+
+
+class AiGrant(Base):
+    __tablename__ = "ai_grants"
+    session_hash: Mapped[str] = mapped_column(ForeignKey("sessions.token_hash", ondelete="CASCADE"), primary_key=True)
+    state_hash: Mapped[str] = mapped_column(String(64))
+    verifier: Mapped[str] = mapped_column(Text)
+    version: Mapped[str] = mapped_column(String(32))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AiCapacity(Base):
+    __tablename__ = "ai_capacity"
+    bucket: Mapped[str] = mapped_column(String(128), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON)
+
+
 class AuthCode(Base):
     __tablename__ = "auth_codes"
     __table_args__ = (

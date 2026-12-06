@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session as DBSession
 from ..config import IS_WORKER, settings
 from ..database import get_db
 from ..diagnostics import count, milestone, stage
+from ..services.ai_resources import ai_user, exclusive_operation, personal
 from ..models import Conversation, Message, User
-from ..security import current_user, rate_limit
+from ..security import rate_limit
 from ..services.safety import REFUSALS, is_blocked, speech_approval
 from ..services.speechify import speechify_chunks
 from ..services.voice import VOICE_UNAVAILABLE, audio_duration, synthesize, transcribe
@@ -29,7 +30,7 @@ active_synthesis = set()
 async def transcription(
     conversation_id: str,
     audio: UploadFile = File(...),
-    user: User = Depends(current_user),
+    user: User = Depends(ai_user),
     db: DBSession = Depends(get_db),
 ):
     language = db.scalar(select(Conversation.language).where(
@@ -59,7 +60,8 @@ async def transcription(
         if duration and duration > settings.max_audio_seconds + 2:
             raise HTTPException(413, "O áudio deve ter até dois minutos.")
         await audio.seek(0)
-        result = await transcribe(audio.file, f"recording.{AUDIO_EXTENSIONS[mime]}", mime, language)
+        with exclusive_operation("transcribe/" + conversation_id):
+            result = await transcribe(audio.file, f"recording.{AUDIO_EXTENSIONS[mime]}", mime, language)
         return {"text": result}
     finally:
         await audio.close()
@@ -84,23 +86,24 @@ async def _speech_events(key, text, language, gender, level):
     active_synthesis.add(key)
     audio_started = False
     try:
-        try:
-            async with aclosing(speechify_chunks(text, language, gender, level)) as chunks:
-                async for event in chunks:
-                    if event.get("audio") and not audio_started:
-                        audio_started = True
-                        milestone("first_speech_fragment")
-                    yield _line(event)
-        except httpx.HTTPStatusError as error:
-            if audio_started or error.response.status_code not in (404, 405, 406, 415):
-                raise
-            # Contract/endpoint incompatibility before audio is different from
-            # an interrupted synthesis. Reuse the existing batch API only here.
-            count("speechify_batch_fallback")
-            audio = await synthesize(text, language, gender, level)
-            milestone("first_speech_fragment")
-            yield _line({"type": "chunk", "audio": audio["audio"], "timings": audio["timings"]})
-            yield _line({"type": "done"})
+        with exclusive_operation("speech/" + "/".join(map(str, key[1:]))):
+            try:
+                async with aclosing(speechify_chunks(text, language, gender, level)) as chunks:
+                    async for event in chunks:
+                        if event.get("audio") and not audio_started:
+                            audio_started = True
+                            milestone("first_speech_fragment")
+                        yield _line(event)
+            except httpx.HTTPStatusError as error:
+                if audio_started or error.response.status_code not in (404, 405, 406, 415):
+                    raise
+                # Contract/endpoint incompatibility before audio is different from
+                # an interrupted synthesis. Reuse the existing batch API only here.
+                count("speechify_batch_fallback")
+                audio = await synthesize(text, language, gender, level)
+                milestone("first_speech_fragment")
+                yield _line({"type": "chunk", "audio": audio["audio"], "timings": audio["timings"]})
+                yield _line({"type": "done"})
     except (HTTPException, httpx.HTTPError, TimeoutError, KeyError, TypeError, AttributeError, ValueError):
         count("speech_stream_failure")
         yield _line({"type": "error", "detail": VOICE_UNAVAILABLE})
@@ -112,7 +115,7 @@ async def speech(
     conversation_id: str,
     message_id: str,
     request: Request,
-    user: User = Depends(current_user),
+    user: User = Depends(ai_user),
     db: DBSession = Depends(get_db),
     revision: int | None = Query(None, ge=0),
 ):
@@ -153,13 +156,14 @@ async def speech(
     key = (owner, message_id, stored_revision)
     if key in active_synthesis:
         raise HTTPException(409, "O áudio desta resposta já está sendo preparado.", headers={"Retry-After": "2"})
-    speechify = settings.tts_provider == "speechify" or (
+    speechify = personal("speechify") or settings.tts_provider == "speechify" or (
         IS_WORKER and (settings.tts_provider != "gemini" or not settings.gemini_api_key)
     )
     if speechify and STREAM_MIME in request.headers.get("accept", ""):
         return SpeechResponse(_speech_events(key, content, language, gender, level), media_type=STREAM_MIME)
     active_synthesis.add(key)
     try:
-        return await synthesize(content, language, gender, level)
+        with exclusive_operation("speech/" + message_id + "/" + str(stored_revision)):
+            return await synthesize(content, language, gender, level)
     finally:
         active_synthesis.discard(key)

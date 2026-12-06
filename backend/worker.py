@@ -2,9 +2,6 @@
 
 from urllib.parse import urlsplit
 
-# The SDK hooks this import to initialize the Rust hash-map seed in the snapshot.
-# Authlib can otherwise load the Rust bindings through hashes before the hook runs.
-import cryptography.exceptions  # noqa: F401
 from js import Blob, Object, Request as FetchRequest
 from pyodide.ffi import to_js
 from starlette.formparsers import MultiPartParser
@@ -12,7 +9,6 @@ from workers import DurableObject, Request, Response, WorkerEntrypoint, asgi
 
 from app.config import BODY_OVERHEAD_BYTES, settings
 from app.main import app
-from app.security import hasher, verify_password
 
 
 MAX_REQUEST_BYTES = settings.max_audio_bytes + BODY_OVERHEAD_BYTES
@@ -57,9 +53,11 @@ class PasswordKdf(DurableObject):
     # This binding is only called by the API. Passwords and hashes are never
     # written to Durable Object storage.
     async def hash(self, password: str) -> str:
+        from app.passwords import hasher
         return hasher.hash(password)
 
     async def verify_password(self, encoded_hash: str, password: str) -> bool:
+        from app.passwords import verify_password
         return verify_password(encoded_hash, password)
 
 

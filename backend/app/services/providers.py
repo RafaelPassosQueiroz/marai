@@ -6,6 +6,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import json
+from itertools import chain
 from math import ceil
 from time import monotonic
 
@@ -13,6 +14,8 @@ import httpx
 from fastapi import HTTPException
 
 from ..config import settings
+from .ai_resources import has_context, personal, rank_shared, reserve, Exhausted
+from hashlib import sha256
 from ..diagnostics import count, stage
 
 
@@ -69,14 +72,15 @@ class Providers:
 
     def moderation_configuration(self):
         return [settings.moderation_provider, self._models("moderation"), _OUTPUT_TOKENS["moderation"],
-                bool(settings.gemini_api_key), bool(settings.groq_api_key)]
+                bool(settings.gemini_api_key), bool(settings.groq_api_key), bool(settings.openrouter_api_key),
+                [name for name in ("gemini", "groq", "openrouter") if personal(name)]]
 
-    async def _call(self, client, name, model, purpose, system, messages, json_mode, temperature):
+    async def _call(self, client, name, model, purpose, system, messages, json_mode, temperature, credential, usage_record):
         timeout = settings.llm_attempt_seconds
         options = {"timeout": httpx.Timeout(timeout, connect=min(timeout, 8))}
         if name == "gemini":
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-            headers = {"x-goog-api-key": settings.gemini_api_key}
+            headers = {"x-goog-api-key": credential}
             generation = {"temperature": temperature, "maxOutputTokens": _OUTPUT_TOKENS[purpose][0]}
             if json_mode:
                 generation["responseMimeType"] = "application/json"
@@ -92,13 +96,16 @@ class Providers:
             }
         else:
             url = "https://api.groq.com/openai/v1/chat/completions"
-            headers = {"Authorization": f"Bearer {settings.groq_api_key}"}
+            headers = {"Authorization": f"Bearer {credential}"}
             body = {
                 "model": model,
                 "messages": [{"role": "system", "content": system}, *messages],
                 "temperature": temperature,
                 "max_completion_tokens": _OUTPUT_TOKENS[purpose][1],
             }
+            if name == "openrouter":
+                url = "https://openrouter.ai/api/v1/chat/completions"
+                body["provider"] = {"max_price": {"prompt": 0, "completion": 0}, "data_collection": "deny"}
             if model in ("openai/gpt-oss-120b", "openai/gpt-oss-20b"):
                 body.update(reasoning_effort="low", reasoning_format="hidden")
             if json_mode:
@@ -115,8 +122,16 @@ class Providers:
             raise ProviderError(response.status_code, retry_after(response.headers.get("Retry-After")))
         try:
             payload = response.json()
+            embedded_error = payload.get("error")
+            if isinstance(embedded_error, dict) and embedded_error.get("code") in (400, 403, 451):
+                raise HTTPException(422, "Esta solicitação foi recusada.")
             if name == "gemini":
+                if payload.get("promptFeedback", {}).get("blockReason"):
+                    raise HTTPException(422, "Esta solicitação foi bloqueada.")
                 candidate = payload["candidates"][0]
+                if candidate.get("finishReason", "STOP") not in ("STOP", "MAX_TOKENS"):
+                    # New provider refusal reasons must not trigger failover.
+                    raise HTTPException(422, "Esta solicitação foi bloqueada.")
                 if candidate.get("finishReason", "STOP") != "STOP":
                     raise ValueError("Incomplete response")
                 result = "".join(p.get("text", "") for p in candidate["content"]["parts"] if not p.get("thought")).strip()
@@ -124,6 +139,8 @@ class Providers:
                 tokens = (usage.get("promptTokenCount"), usage.get("candidatesTokenCount"), usage.get("thoughtsTokenCount"))
             else:
                 candidate = payload["choices"][0]
+                if candidate.get("finish_reason") == "content_filter":
+                    raise HTTPException(422, "Esta solicitação foi bloqueada.")
                 if candidate.get("finish_reason", "stop") != "stop":
                     raise ValueError("Incomplete response")
                 result = candidate["message"]["content"].strip()
@@ -133,6 +150,8 @@ class Providers:
             for kind, number in zip(("input", "output", "reasoning"), tokens):
                 if isinstance(number, int):
                     count(f"tokens.{metric}.{kind}", number)
+            if all(isinstance(v, int) for v in tokens[:2]):
+                usage_record["tokens"] = sum(tokens[:2]) + (tokens[2] or 0 if name == "gemini" else 0)
             if not result:
                 raise ValueError("Empty response")
             if json_mode:
@@ -148,10 +167,17 @@ class Providers:
         other = "groq" if preferred == "gemini" else "gemini"
         models = self._models(purpose)
         quota_delays = []
-        for name in (preferred, other):
-            if not getattr(settings, name + "_api_key"):
-                continue
-            key = (name, models[name])
+        models["openrouter"] = "openrouter/free"
+        routes = [(name, credential, True) for name in ("gemini", "groq", "openrouter")
+                  if (credential := personal(name))]
+        own_keys = {key for _, key, _ in routes}
+        shared = [(name, key, False) for name in (preferred, other, "openrouter")
+                  if (key := getattr(settings, name + "_api_key")) and key not in own_keys]
+        def shared_routes():
+            yield from rank_shared(shared, models)
+        estimate = sum(len(m["content"].encode()) + 8 for m in messages) + len(system.encode()) + max(_OUTPUT_TOKENS[purpose])
+        for name, credential, individual in chain(routes, shared_routes()):
+            key = (name, models[name], sha256(credential.encode()).digest())
             until, previous_status = self.unavailable_until.get(key, (0, 0))
             remaining = until - monotonic()
             if remaining > 0 or key in self.probing:
@@ -162,14 +188,21 @@ class Providers:
             if until:
                 self.probing.add(key)
             try:
-                result = await self._call(client, name, models[name], purpose, system, messages, json_mode, temperature)
+                with reserve(name, models[name], credential, individual, tokens=estimate) as usage_record:
+                    result = await self._call(client, name, models[name], purpose, system, messages, json_mode, temperature, credential, usage_record)
                 self.unavailable_until.pop(key, None)
                 count(f"selected.{purpose}.{name}")
                 return result, name
+            except Exhausted as busy:
+                quota_delays.append(busy.delay)
             except (ProviderError, httpx.HTTPError, TimeoutError) as failure:
                 status = failure.status if isinstance(failure, ProviderError) else 503
                 delay = failure.delay if isinstance(failure, ProviderError) else 0
                 count(f"failures.{purpose}.{name}.{status}")
+                if status in (400, 403, 451):
+                    raise HTTPException(403, "O serviço recusou esta solicitação.") from None
+                if individual and isinstance(failure, (TimeoutError, httpx.ReadTimeout, httpx.ReadError)):
+                    raise HTTPException(503, "A resposta foi interrompida. Tente novamente.") from None
                 if status == 429:
                     delay = delay or settings.gemini_cooldown_seconds
                     if delay:
@@ -178,7 +211,7 @@ class Providers:
                     delay = settings.gemini_cooldown_seconds
                 elif status == 408 or status >= 500:
                     delay = delay or min(30, settings.gemini_cooldown_seconds)
-                if delay:
+                if delay and not has_context():
                     self.unavailable_until[key] = (monotonic() + delay, status)
             finally:
                 self.probing.discard(key)

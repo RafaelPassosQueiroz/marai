@@ -1,3 +1,4 @@
+from contextlib import aclosing
 """HTTPS speech synthesis for Python Workers."""
 
 import base64
@@ -85,15 +86,38 @@ async def _sse_data(response, max_bytes):
                 event_name, data = "", []
 
 
+def speech_credentials():
+    from .ai_resources import candidates
+    return candidates("speechify")
+
+
 async def speechify_chunks(text, language, gender, level):
+    from .ai_resources import reserve, Exhausted
+    for key, own in speech_credentials():
+        started = False
+        try:
+            with reserve("speechify", "simba-3.5", key, own, chars=len(text)):
+                async with aclosing(_chunks(text, language, gender, level, key)) as stream:
+                    async for event in stream:
+                        started = started or bool(event.get("audio"))
+                        yield event
+            return
+        except Exhausted:
+            if not own:
+                raise ValueError("Voice capacity unavailable") from None
+        except httpx.HTTPStatusError as exc:
+            if started or not own or exc.response.status_code not in (401, 402, 429, 502, 503):
+                raise
+    raise ValueError("Voice unavailable")
+
+
+async def _chunks(text, language, gender, level, key):
     """Yield approved speech and word timings without decoding upstream audio."""
-    if not settings.speechify_api_key:
-        raise ValueError("Missing Speechify API key")
     payload = synthesis_request(text, language, gender, level)
     audio_limit = 4 * ((settings.max_audio_bytes + 2) // 3)
     observed_audio, observed_words, last_start = 0, 0, 0.0
     async with (asyncio.timeout(60), httpx.AsyncClient(
-        headers={"Authorization": f"Bearer {settings.speechify_api_key}"},
+        headers={"Authorization": f"Bearer {key}"},
         timeout=httpx.Timeout(60, connect=8), follow_redirects=False,
     ) as client):
         count("calls.speechify.stream")
@@ -167,11 +191,24 @@ async def stream_speech(client, payload):
 
 
 async def speechify_speech(text, language, gender, level):
-    if not settings.speechify_api_key:
-        raise ValueError("Missing Speechify API key")
+    from .ai_resources import reserve, Exhausted
+    for key, own in speech_credentials():
+        try:
+            with reserve("speechify", "simba-3.5", key, own, chars=len(text)):
+                return await _batch(text, language, gender, level, key)
+        except Exhausted:
+            if not own:
+                raise ValueError("Voice capacity unavailable") from None
+        except httpx.HTTPStatusError as exc:
+            if not own or exc.response.status_code not in (401, 402, 429, 502, 503):
+                raise
+    raise ValueError("Voice unavailable")
+
+
+async def _batch(text, language, gender, level, key):
     payload = synthesis_request(text, language, gender, level)
     async with httpx.AsyncClient(
-        headers={"Authorization": f"Bearer {settings.speechify_api_key}"},
+        headers={"Authorization": f"Bearer {key}"},
         timeout=httpx.Timeout(60, connect=8), follow_redirects=False,
     ) as client:
         count("calls.speechify.batch")

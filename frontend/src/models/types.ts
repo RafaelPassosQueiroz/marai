@@ -103,6 +103,7 @@ export interface User {
     email_verified: boolean;
 }
 export interface Config {
+    personal_ai?: boolean;
     google_enabled: boolean;
     max_audio_seconds: number;
     max_audio_bytes: number;

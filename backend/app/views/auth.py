@@ -44,26 +44,35 @@ from ..services.auth_codes import (
     locked_code,
     user_by_email,
 )
-from authlib.integrations.starlette_client import OAuth
 
 logger = logging.getLogger(__name__)
 EMAIL_UNAVAILABLE = "Não foi possível enviar o e-mail agora. Tente novamente em instantes."
 EMAIL_IN_USE = "Já existe uma conta com esse e-mail. Entre na sua conta."
 
-oauth = OAuth()
 google_enabled = bool(
     settings.google_client_id
     and settings.google_client_secret
     and (not IS_WORKER or settings.oauth_state_secret)
 )
-if google_enabled:
-    oauth.register(
-        name="google",
-        client_id=settings.google_client_id,
-        client_secret=settings.google_client_secret,
-        server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
-        client_kwargs={"scope": "openid email profile"},
-    )
+class GoogleOAuth:
+    @property
+    def google(self):
+        # Preserve the SDK's Rust seeding hook before Authlib imports hashes.
+        import cryptography.exceptions
+        from authlib.integrations.starlette_client import OAuth
+
+        registry = OAuth()
+        registry.register(
+            name="google",
+            client_id=settings.google_client_id,
+            client_secret=settings.google_client_secret,
+            server_metadata_url="https://accounts.google.com/.well-known/openid-configuration",
+            client_kwargs={"scope": "openid email profile"},
+        )
+        return registry.google
+
+
+oauth = GoogleOAuth()
 router = APIRouter()
 
 

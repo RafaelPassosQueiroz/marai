@@ -4,7 +4,6 @@ import io
 import wave
 from math import isfinite
 import httpx
-from mutagen import File as AudioFile
 from fastapi import HTTPException
 from ..config import IS_WORKER, settings
 from ..diagnostics import count, stage
@@ -26,8 +25,25 @@ VOICES = {
 
 
 async def transcribe(data, filename: str, mime: str, language: str):
-    if not settings.groq_api_key:
-        raise HTTPException(503, "Configure GROQ_API_KEY para reconhecer o áudio.")
+    from .ai_resources import candidates, reserve, Exhausted
+    for key, own in candidates("groq"):
+        try:
+            with reserve("groq", settings.groq_stt_model, key, own):
+                return await _transcribe(data, filename, mime, language, key)
+        except Exhausted as busy:
+            if not own:
+                raise HTTPException(429, "Aguarde para transcrever novamente.", headers={"Retry-After": str(busy.delay)})
+        except httpx.HTTPStatusError as exc:
+            if not own or exc.response.status_code not in (401, 402, 429, 502, 503):
+                status = exc.response.status_code
+                raise HTTPException(429 if status == 429 else 503, "Transcrição indisponível. Tente novamente.",
+                                    headers={"Retry-After": str(retry_after(exc.response.headers.get("Retry-After")) or 60)} if status == 429 else None) from None
+        if hasattr(data, "seek"):
+            data.seek(0)
+    raise HTTPException(503, "A transcrição está indisponível. Você pode responder por texto.")
+
+
+async def _transcribe(data, filename, mime, language, key):
     count("calls.groq.transcribe")
     async with httpx.AsyncClient(timeout=httpx.Timeout(60, connect=8), follow_redirects=False) as client:
         try:
@@ -35,7 +51,7 @@ async def transcribe(data, filename: str, mime: str, language: str):
                 async with asyncio.timeout(60):
                     r = await client.post(
                         "https://api.groq.com/openai/v1/audio/transcriptions",
-                        headers={"Authorization": f"Bearer {settings.groq_api_key}"},
+                        headers={"Authorization": f"Bearer {key}"},
                         files={"file": (filename, data, mime)},
                         data={"model": settings.groq_stt_model, "language": language,
                               "response_format": "verbose_json", "temperature": "0"},
@@ -46,14 +62,7 @@ async def transcribe(data, filename: str, mime: str, language: str):
             ) from None
     count("external_request_bytes", int(r.request.headers.get("content-length", 0)))
     count("external_response_bytes", len(r.content))
-    if r.status_code == 429:
-        delay = retry_after(r.headers.get("Retry-After"))
-        raise HTTPException(429, "O reconhecimento de voz está no limite de uso. Aguarde e tente novamente.",
-                            headers={"Retry-After": str(delay)} if delay else None)
-    if r.status_code != 200:
-        raise HTTPException(
-            503, "Não foi possível transcrever o áudio. Aguarde e tente novamente."
-        )
+    r.raise_for_status()
     try:
         body = r.json()
         duration = body.get("duration", 0)
@@ -210,15 +219,19 @@ async def gemini_speech(text, language, gender, level):
 
 
 async def synthesize(text, language, gender, level):
-    if settings.tts_provider == "gemini" and settings.gemini_api_key:
+    from .ai_resources import Exhausted, personal, reserve
+    own_voice = personal("speechify")
+    if (not own_voice and settings.tts_provider == "gemini" and settings.gemini_api_key
+            and (not IS_WORKER or {settings.gemini_tts_model, "gemini-3.5-transcribe"} <= set(settings.ai_shared_models.get("gemini", [])))):
         try:
-            return await gemini_speech(text, language, gender, level)
-        except (httpx.HTTPError, KeyError, TypeError, ValueError):
+            with reserve("gemini", settings.gemini_tts_model, settings.gemini_api_key, False, chars=len(text)):
+                return await gemini_speech(text, language, gender, level)
+        except (Exhausted, httpx.HTTPError, KeyError, TypeError, ValueError):
             pass
     try:
         fallback = (
             speechify_speech
-            if IS_WORKER or settings.tts_provider == "speechify"
+            if own_voice or IS_WORKER or settings.tts_provider == "speechify"
             else edge_speech
         )
         return await asyncio.wait_for(
@@ -237,6 +250,7 @@ def audio_duration(data, mime: str):
         except (wave.Error, EOFError):
             raise HTTPException(422, "Arquivo de áudio inválido.")
     try:
+        from mutagen import File as AudioFile
         audio = AudioFile(file)
         return audio.info.length if audio else None
     except Exception:

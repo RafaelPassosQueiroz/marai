@@ -14,13 +14,15 @@ from sqlalchemy.orm import Session as DBSession
 from .config import BODY_OVERHEAD_BYTES, IS_WORKER, ROOT, settings
 from .database import get_db, inline_on_workers
 from .diagnostics import DiagnosticsMiddleware
-from .views import auth, characters, conversations, translation, voice
+from .views import ai_settings, auth, characters, conversations, translation, voice
 
 app = FastAPI(title="Marai", version="1.0.0")
 
 
 @app.exception_handler(RequestValidationError)
 async def validation_error(request: Request, exc: RequestValidationError):
+    if request.url.path.startswith("/api/my-ai"):
+        return JSONResponse({"detail": "Confira os dados informados."}, status_code=422)
     if request.url.path.startswith("/api/auth/"):
         field = exc.errors()[0]["loc"][-1]
         detail = {
@@ -73,7 +75,7 @@ class RequestSafetyMiddleware:
             if message["type"] == "http.response.start":
                 headers = MutableHeaders(scope=message)
                 headers["X-Content-Type-Options"] = "nosniff"
-                headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+                headers["Referrer-Policy"] = "no-referrer" if scope["path"].startswith("/api/my-ai") else "strict-origin-when-cross-origin"
                 headers["Permissions-Policy"] = "camera=(), geolocation=(), microphone=(self)"
                 headers["X-Frame-Options"] = "DENY"
                 if scope["path"].startswith("/api"):
@@ -117,12 +119,13 @@ async def config():
         "google_enabled": auth.google_enabled,
         "max_audio_seconds": settings.max_audio_seconds,
         "max_audio_bytes": settings.max_audio_bytes,
-        "ai_configured": bool(settings.gemini_api_key or settings.groq_api_key),
+        "ai_configured": bool(settings.gemini_api_key or settings.groq_api_key or settings.openrouter_api_key),
+        "personal_ai": bool(settings.ai_keyring),
         "voice_provider": settings.tts_provider,
     }
 
 
-for router in (auth.router, characters.router, conversations.router, voice.router, translation.router):
+for router in (ai_settings.router, auth.router, characters.router, conversations.router, voice.router, translation.router):
     app.include_router(router)
 
 # Built frontend is served by FastAPI as a single-origin local application.

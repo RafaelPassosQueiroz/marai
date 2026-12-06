@@ -1,5 +1,4 @@
 from typing import Literal, get_args
-from email_validator import validate_email
 from pydantic import (
     BaseModel,
     Field,
@@ -175,6 +174,7 @@ class ConversationInput(BaseModel):
 
 
 def normalize_email(value: str) -> str:
+    from email_validator import validate_email
     return validate_email(value.strip().lower(), check_deliverability=False).normalized.lower()
 
 

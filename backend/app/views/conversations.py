@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, Query, Request
 from sqlalchemy.orm import Session as DBSession
 from ..database import get_db, inline_on_workers
+from ..services.ai_resources import ai_user
 from ..models import User, Conversation
 from ..schemas import ConversationInput, TurnInput, RenameInput
 from ..security import current_user
@@ -102,7 +103,7 @@ async def turn(
     conversation_id: str,
     data: TurnInput,
     request: Request,
-    user: User = Depends(current_user),
+    user: User = Depends(ai_user),
     db: DBSession = Depends(get_db),
     incremental: bool = False,
 ):
