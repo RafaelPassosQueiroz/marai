@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Check, Edit3, LoaderCircle, LogOut, ShieldCheck, Trash2 } from 'lucide-react';
+import { ArrowLeft, Check, Edit3, LoaderCircle, LogOut, ShieldCheck, Trash2 } from 'lucide-react';
 import type { Conversation } from './models/types';
 import { useAppViewModel } from './viewmodels/useAppViewModel';
 import { PersonalAI } from './components/PersonalAI';
@@ -27,10 +27,13 @@ export default function App() {
     const [modalBusy, setModalBusy] = useState(false);
     const [modalError, setModalError] = useState('');
     useEffect(() => {
-        const handler = () => vm.setPage('home');
+        const handler = () => { setSettingsOpen(false); vm.setPage('home'); };
         window.addEventListener('marai:home', handler);
         return () => window.removeEventListener('marai:home', handler);
     }, [vm.setPage]);
+    useEffect(() => {
+        if (settingsOpen) document.getElementById('settings-heading')?.focus();
+    }, [settingsOpen, vm.user?.id]);
     function manage(c: Conversation) {
         setManaging(c);
         setTitle(c.title);
@@ -78,20 +81,20 @@ export default function App() {
             </>
         );
     return (
-        <div className={`app-shell ${vm.page === 'conversation' ? 'immersive' : ''}`}>
+        <div className={`app-shell ${vm.page === 'conversation' && !settingsOpen ? 'immersive' : ''}`}>
             <Sidebar
                 user={vm.user}
                 conversations={vm.conversations}
                 current={vm.conversation?.id}
-                page={vm.page}
-                onHome={() => vm.setPage('home')}
-                onNew={() => vm.editCharacter()}
-                onOpen={vm.openConversation}
+                page={settingsOpen ? 'settings' : vm.page}
+                onHome={() => { setSettingsOpen(false); vm.setPage('home'); }}
+                onNew={() => { setSettingsOpen(false); vm.editCharacter(); }}
+                onOpen={(id) => { setSettingsOpen(false); void vm.openConversation(id); }}
                 onManage={manage}
                 onSettings={() => setSettingsOpen(true)}
                 onLogout={vm.logout}
             />
-            <div className="app-content">
+            <div className="app-content" hidden={settingsOpen}>
                 {vm.error && (
                     <div className="global-error" role="alert">
                         {vm.error}
@@ -106,7 +109,7 @@ export default function App() {
                 {vm.page === 'home' && (
                     <HomeView
                         key={vm.user.id}
-                        configureAI={vm.config?.personal_ai ? () => { setSettingsOpen(true); requestAnimationFrame(() => document.getElementById("personal-ai-heading")?.scrollIntoView?.()); } : undefined}
+                        configureAI={() => { setSettingsOpen(true); requestAnimationFrame(() => document.getElementById("personal-ai-heading")?.scrollIntoView?.()); }}
                         user={vm.user}
                         conversations={vm.conversations}
                         characters={vm.characters}
@@ -134,7 +137,14 @@ export default function App() {
                 )}
             </div>
             {settingsOpen && (
-                <Modal title="Seu espaço" onClose={() => setSettingsOpen(false)}>
+                <main className="app-content settings-page" aria-labelledby="settings-heading">
+                    <header className="settings-page-header">
+                        <button className="button secondary" onClick={() => setSettingsOpen(false)}>
+                            <ArrowLeft size={18} aria-hidden="true" /> Voltar
+                        </button>
+                        <h1 id="settings-heading" tabIndex={-1}>Seu espaço</h1>
+                        <p>Conecte sua inteligência artificial e cuide da sua conta.</p>
+                    </header>
                     <div className="settings-account">
                         <span className="account-avatar">{vm.user.name[0]}</span>
                         <div>
@@ -164,7 +174,7 @@ export default function App() {
                     >
                         <LogOut size={17} /> Sair da conta
                     </button>
-                </Modal>
+                </main>
             )}
             {managing && (
                 <Modal

@@ -70,8 +70,8 @@ it('explains personal AI availability without requesting Google access or creden
     const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected request'));
     await render();
     await act(async () => container.querySelector<HTMLButtonElement>('[aria-label="Minha conta e configurações"]')!.click());
-    const section = container.querySelector('[role="dialog"] section[aria-labelledby="personal-ai-heading"]');
-    expect(section?.querySelector('h3')?.textContent).toBe('Minha Inteligência Artificial');
+    const section = container.querySelector('main.settings-page section[aria-labelledby="personal-ai-heading"]');
+    expect(section?.querySelector('h2')?.textContent).toBe('Minha Inteligência Artificial');
     expect(section?.textContent).toContain('indisponível');
     expect(section?.querySelector('input, button, a, form, iframe')).toBeNull();
     expect(network).not.toHaveBeenCalled();
@@ -162,9 +162,8 @@ it('connects a personal key from the home invitation without persisting or displ
     });
     await render();
     await click('Configurar minha IA');
-    const card = container.querySelector<HTMLDetailsElement>('.personal-ai details')!;
-    card.open = true;
-    await fill('.personal-ai input[type=password]', 'simulated-private-value');
+    const card = container.querySelector<HTMLElement>('.ai-provider-card')!;
+    await fill('#ai-key-gemini', 'simulated-private-value');
     await act(async () => card.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles:true, cancelable:true})));
     expect(connected).toHaveBeenCalledWith('gemini','simulated-private-value');
     expect(card.querySelector('input')!.value).toBe('');
@@ -172,4 +171,46 @@ it('connects a personal key from the home invitation without persisting or displ
     expect(container.textContent).not.toContain('simulated-private-value');
     expect(JSON.stringify(localStorage)).not.toContain('simulated-private-value');
     expect(JSON.stringify(sessionStorage)).not.toContain('simulated-private-value');
+});
+
+it('keeps the home AI notice visible after a previous dismissal and return from settings', async () => {
+    localStorage.setItem('marai:ai-hint:' + verifiedUser.id, '1');
+    vi.mocked(api.me).mockResolvedValue(verifiedUser);
+    vi.mocked(api.config).mockResolvedValue({google_enabled: true, max_audio_seconds: 120, max_audio_bytes: 1000,
+        ai_configured: true, personal_ai: true});
+    vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: true, speechify: true, oauth: true,
+        connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
+    await render();
+    expect(container.querySelector('.ai-invitation')?.textContent).not.toContain('Dispensar');
+    await click('Configurar minha IA');
+    expect(container.querySelector('main.settings-page')).not.toBeNull();
+    expect(container.querySelector('[role=dialog]')).toBeNull();
+    await click('Voltar');
+    expect(container.querySelector('.ai-invitation')?.textContent).toContain('Configurar minha IA');
+    localStorage.removeItem('marai:ai-hint:' + verifiedUser.id);
+});
+
+it('opens authorization in a new tab synchronously and refreshes status when returning', async () => {
+    vi.mocked(api.me).mockResolvedValue(verifiedUser);
+    vi.mocked(api.config).mockResolvedValue({google_enabled: true, max_audio_seconds: 120, max_audio_bytes: 1000,
+        ai_configured: true, personal_ai: true});
+    const status = vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: true, speechify: true,
+        oauth: true, connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
+    const tab = {opener: window, closed: false, document: {title: '', body: {textContent: ''}},
+        location: {replace: vi.fn()}, close: vi.fn()};
+    const open = vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
+    const start = vi.spyOn(api, 'aiStart').mockResolvedValue({url: 'https://openrouter.ai/auth?state=simulated'});
+    await render();
+    await click('Configurar minha IA');
+    await fill('#ai-key-gemini', 'simulated-draft');
+    await click('Conectar OpenRouter em outra aba');
+    expect(open).toHaveBeenCalledWith('about:blank', '_blank');
+    expect(open.mock.invocationCallOrder[0]).toBeLessThan(start.mock.invocationCallOrder[0]);
+    expect(tab.opener).toBeNull();
+    expect(tab.location.replace).toHaveBeenCalledWith('https://openrouter.ai/auth?state=simulated');
+    expect(container.querySelector<HTMLInputElement>('#ai-key-gemini')?.value).toBe('simulated-draft');
+    expect(container.querySelector('a[href="https://aistudio.google.com/apikey"]')?.getAttribute('target')).toBe('_blank');
+    const count = status.mock.calls.length;
+    await act(async () => window.dispatchEvent(new Event('focus')));
+    expect(status.mock.calls.length).toBeGreaterThan(count);
 });
