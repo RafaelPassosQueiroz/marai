@@ -36,9 +36,41 @@ export function PersonalAI({ enabled, outcome }: { enabled: boolean; outcome: st
     const [message, setMessage] = useState(outcome === 'connected' ? 'OpenRouter conectado.' : outcome ? 'A conexão não foi concluída.' : '');
     useEffect(() => {
         let mounted = true;
-        if (enabled) api.aiStatus().then(s => mounted && setStatus(s)).catch(() => mounted && setMessage('Não foi possível consultar as conexões.'));
-        return () => { mounted = false; };
+        const refresh = () => {
+            if (!enabled || document.visibilityState === 'hidden') return;
+            void api.aiStatus().then(next => { if (mounted) setStatus(next); })
+                .catch(() => { if (mounted) setMessage('Não foi possível consultar as conexões.'); });
+        };
+        refresh();
+        window.addEventListener('focus', refresh);
+        document.addEventListener('visibilitychange', refresh);
+        return () => {
+            mounted = false;
+            window.removeEventListener('focus', refresh);
+            document.removeEventListener('visibilitychange', refresh);
+        };
     }, [enabled]);
+    async function connectOpenRouter() {
+        const tab = window.open('about:blank', '_blank');
+        if (!tab) {
+            setMessage('Permita abrir uma nova aba no navegador e tente conectar novamente.');
+            return;
+        }
+        tab.opener = null;
+        tab.document.title = 'Conectar OpenRouter';
+        tab.document.body.textContent = 'Preparando sua conexão com o OpenRouter…';
+        await action(async () => {
+            try {
+                const { url } = await api.aiStart();
+                if (new URL(url).origin !== 'https://openrouter.ai') throw new Error('Não foi possível abrir a autorização.');
+                if (tab.closed) throw new Error('A aba de autorização foi fechada. Tente novamente.');
+                tab.location.replace(url);
+            } catch (error) {
+                tab.close();
+                throw error;
+            }
+        }, 'Conclua a autorização na nova aba. Ao voltar ao Marai, sua conexão será atualizada.');
+    }
     async function action(fn: () => Promise<unknown>, success: string) {
         setBusy(true);
         try {
@@ -55,35 +87,75 @@ export function PersonalAI({ enabled, outcome }: { enabled: boolean; outcome: st
         return selected && selected in names ? names[selected as Provider] + ' pessoal' : 'indisponível';
     }
     return <section id="my-ai" aria-labelledby="personal-ai-heading" className="personal-ai">
-        <h3 id="personal-ai-heading">Minha Inteligência Artificial</h3>
+        <div className="ai-introduction">
+            <h2 id="personal-ai-heading">Minha Inteligência Artificial</h2>
+            <p>Escolha um serviço abaixo. Para Gemini, Groq e Speechify, abra o site, copie sua chave e volte para colar no campo indicado.</p>
+            <p>A configuração é opcional. Você pode continuar usando os recursos disponíveis do Marai.</p>
+        </div>
         {!enabled ? <p>A conexão pessoal está indisponível neste momento.</p> : <>
-            {status && <p>Conversa: {serviceLabel('chat')}. Transcrição: {serviceLabel('transcription')}. Voz: {serviceLabel('voice')}.</p>}
-            <p>Você pode usar seus próprios recursos ou continuar com a IA padrão. Cada serviço recebe o conteúdo necessário para atender seu pedido. Cobranças de uma conta pessoal seguem o plano do titular.</p>
-            {providers.map(p => <details key={p}>
-                <summary>{names[p]}{status?.disabled?.includes(p) ? ' · reconecte sua conta' : status?.connected.includes(p) ? ' · conectada' : ''}</summary>
-                <p>{descriptions[p]}</p>
-                {p === 'gemini' && <p>No Gemini gratuito, evite dados pessoais e confidenciais. O Google pode revisar o conteúdo para melhorar seus serviços.</p>}
-                {p !== 'openrouter' && <details><summary>Como obter minha chave</summary>
-                    <ol><li>Abra <a href={tutorials[p].url} target="_blank" rel="noreferrer">{tutorials[p].name}</a> em outra aba.</li>
-                    {tutorials[p].steps.map(step => <li key={step}>{step}</li>)}
-                    <li>Mantenha esta aba do Marai aberta. No celular, use o seletor de abas do navegador para voltar.</li>
-                    <li>Cole a chave no campo protegido deste provedor e toque em Validar e conectar.</li>
-                    <li>Aguarde a confirmação. Se a cota estiver esgotada, tente a verificação após a renovação.</li></ol></details>}
-                {p === 'openrouter' ? <button className="button secondary" disabled={busy || !status?.oauth}
-                    onClick={() => void action(async () => { const {url} = await api.aiStart(); window.location.assign(url); }, '')}>
-                    {status?.connected.includes(p) ? 'Reconectar' : 'Conectar minha conta'}</button>
-                 : ((p === 'gemini' && !status?.gemini) || (p === 'speechify' && !status?.speechify)) ? <p>Conexão indisponível para esta instalação.</p>
-                 : <form onSubmit={e => { e.preventDefault(); const value = values[p] || ''; setValues(v => ({...v, [p]: ''}));
-                    void action(() => api.aiConnect(p, value), 'Conexão validada.'); }}>
-                    <label>{status?.connected.includes(p) ? 'Substituir chave' : 'Chave pessoal'}<input type="password" autoComplete="off"
-                    spellCheck={false} required maxLength={1024} value={values[p] || ''} onChange={e => setValues({...values,[p]:e.target.value})}/></label>
-                    <button className="button secondary" disabled={busy || !status}>Validar e conectar</button></form>}
-                {status?.connected.includes(p) && <>
-                    <button className="button secondary" disabled={busy} onClick={() => void action(() => api.aiCheck(p),'Conexão verificada.')}>Verificar conexão</button>
-                    <button className="button secondary" disabled={busy} onClick={() => void action(() => api.aiRemove(p),'Credencial removida do Marai.')}>Desconectar</button>
-                    <p>Para revogar a chave também no provedor, exclua-a no painel da sua conta.</p></>}
-            </details>)}
-            <p role="status">{busy ? 'Verificando…' : message}</p>
+            {status && <dl className="ai-service-status">
+                <div><dt>Conversação</dt><dd>{serviceLabel('chat')}</dd></div>
+                <div><dt>Transcrição de áudio</dt><dd>{serviceLabel('transcription')}</dd></div>
+                <div><dt>Voz dos personagens</dt><dd>{serviceLabel('voice')}</dd></div>
+            </dl>}
+            <p className="ai-privacy">Cada serviço recebe o conteúdo necessário para atender seu pedido. Cobranças de uma conta pessoal seguem o plano do titular.</p>
+            <p className="ai-feedback" role="status" aria-live="polite">{busy ? 'Verificando sua conexão…' : message}</p>
+            <div className="ai-provider-list">
+            {providers.map(p => {
+                const connected = status?.connected.includes(p);
+                const available = p === 'gemini' ? status?.gemini : p === 'speechify' ? status?.speechify : true;
+                return <article key={p} className="ai-provider-card" aria-labelledby={'ai-heading-' + p}>
+                    <header className="ai-provider-header">
+                        <h3 id={'ai-heading-' + p}>{names[p]}</h3>
+                        <span className="ai-connection-status">{status?.disabled?.includes(p) ? 'Reconecte sua conta' : connected ? 'Conectado' : 'Ainda não conectado'}</span>
+                    </header>
+                    <p>{descriptions[p]}</p>
+                    {p === 'openrouter' ? <div className="ai-connect-steps">
+                        <p>Toque no botão abaixo para entrar no OpenRouter e autorizar a conexão em outra aba. Depois, volte a esta aba do Marai. Sua conexão será atualizada automaticamente.</p>
+                        <button className="button primary" disabled={busy || !status?.oauth} onClick={() => void connectOpenRouter()}>
+                            {connected ? 'Reconectar OpenRouter em outra aba' : 'Conectar OpenRouter em outra aba'}
+                        </button>
+                    </div> : <div className="ai-connect-steps">
+                        <div>
+                            <h4>1. Obtenha sua chave no site do serviço</h4>
+                            <p>A chave é um código de acesso da sua conta. Mantenha esta aba do Marai aberta enquanto copia o código.</p>
+                            <a className="button secondary ai-external-link" href={tutorials[p].url} target="_blank" rel="noopener noreferrer">
+                                Abrir {tutorials[p].name} em outra aba
+                            </a>
+                            <details className="ai-tutorial">
+                                <summary>Ver o passo a passo para obter a chave do {names[p]}</summary>
+                                <ol>{tutorials[p].steps.map(step => <li key={step}>{step}</li>)}
+                                    <li>No celular, use o seletor de abas do navegador para voltar ao Marai.</li>
+                                </ol>
+                            </details>
+                        </div>
+                        <form onSubmit={e => {
+                            e.preventDefault();
+                            const value = values[p] || '';
+                            setValues(v => ({...v, [p]: ''}));
+                            void action(() => api.aiConnect(p, value), names[p] + ' conectado. Sua chave foi validada.');
+                        }}>
+                            <h4>2. Volte ao Marai e cole a chave aqui</h4>
+                            <label htmlFor={'ai-key-' + p}>{connected ? 'Substituir chave de API do ' : 'Chave de API do '}{names[p]}</label>
+                            <input id={'ai-key-' + p} type="password" autoComplete="off" spellCheck={false}
+                                required maxLength={1024} disabled={busy || !status || !available}
+                                placeholder={'Cole aqui a chave do ' + names[p]}
+                                value={values[p] || ''} onChange={e => setValues({...values, [p]: e.target.value})}
+                                aria-describedby={'ai-help-' + p} />
+                            <p id={'ai-help-' + p}>A chave fica protegida e será usada somente pela sua conta.</p>
+                            {!available && status && <p>A conexão com {names[p]} ainda está indisponível nesta instalação.</p>}
+                            <button className="button primary" disabled={busy || !status || !available}>Validar e conectar {names[p]}</button>
+                        </form>
+                    </div>}
+                    {p === 'gemini' && <p className="ai-provider-note">No Gemini gratuito, evite dados pessoais e confidenciais. O Google pode revisar o conteúdo para melhorar seus serviços.</p>}
+                    {connected && <div className="ai-connection-actions">
+                        <button className="button secondary" disabled={busy} onClick={() => void action(() => api.aiCheck(p), names[p] + ' verificado.')}>Verificar conexão com {names[p]}</button>
+                        <button className="text-button" disabled={busy} onClick={() => void action(() => api.aiRemove(p), 'Credencial removida do Marai.')}>Desconectar {names[p]}</button>
+                        <p>Para revogar a chave também no provedor, exclua-a no painel da sua conta.</p>
+                    </div>}
+                </article>;
+            })}
+            </div>
         </>}
     </section>;
 }
