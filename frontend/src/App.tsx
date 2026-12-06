@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Check, Edit3, LoaderCircle, LogOut, ShieldCheck, Trash2 } from 'lucide-react';
 import type { Conversation } from './models/types';
 import { useAppViewModel } from './viewmodels/useAppViewModel';
+import { PersonalAI } from './components/PersonalAI';
 import { Sidebar } from './components/Sidebar';
 import { Modal } from './components/Modal';
 import { Logo } from './components/Logo';
@@ -12,7 +13,14 @@ import { ConversationView } from './views/ConversationView';
 
 export default function App() {
     const vm = useAppViewModel();
-    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [outcome] = useState(() => new URLSearchParams(location.search).get('my_ai'));
+    const [settingsOpen, setSettingsOpen] = useState(Boolean(outcome));
+    useEffect(() => {
+        if (!outcome) return;
+        const url = new URL(location.href);
+        url.searchParams.delete('my_ai');
+        history.replaceState(history.state, '', url);
+    }, [outcome]);
     const [managing, setManaging] = useState<Conversation | null>(null);
     const [title, setTitle] = useState('');
     const [deleting, setDeleting] = useState(false);
@@ -97,6 +105,8 @@ export default function App() {
                 )}
                 {vm.page === 'home' && (
                     <HomeView
+                        key={vm.user.id}
+                        configureAI={vm.config?.personal_ai ? () => { setSettingsOpen(true); requestAnimationFrame(() => document.getElementById("personal-ai-heading")?.scrollIntoView?.()); } : undefined}
                         user={vm.user}
                         conversations={vm.conversations}
                         characters={vm.characters}
@@ -144,6 +154,7 @@ export default function App() {
                         Para gravar, permita o microfone no navegador. Se preferir, use “Responder
                         por texto”.
                     </p>
+                    <PersonalAI key={vm.user.id} enabled={Boolean(vm.config?.personal_ai)} outcome={outcome} />
                     <button
                         className="button secondary full"
                         onClick={async () => {

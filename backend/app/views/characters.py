@@ -3,10 +3,11 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import update
 from sqlalchemy.orm import Session as DBSession
 from ..database import get_db
+from ..services.ai_resources import ai_user
 from ..models import User, Character, uid
 from ..schemas import CharacterInput, Persona, SurpriseInput, TRAITS, INTERESTS
 from ..services.dialogue import LANGUAGES
-from ..security import current_user, rate_limit
+from ..security import rate_limit
 from ..services.providers import provider_session, providers
 from ..services.safety import is_blocked, profile_text, profile_approval, REFUSALS
 from ..repositories import own_character, character_data
@@ -30,7 +31,7 @@ async def validate_persona(data):
 @router.post("/api/characters")
 async def create_character(
     data: CharacterInput,
-    user: User = Depends(current_user),
+    user: User = Depends(ai_user),
     db: DBSession = Depends(get_db),
 ):
     user_id = user.id
@@ -41,7 +42,7 @@ async def create_character(
         approved_profile = await validate_persona({"name": data.name, "persona": persona})
         if persona["interests"] and not persona["preferences"]:
             generated, _ = await providers.json(
-                "Create a few coherent fictional preferences for these interests for a teen-safe platonic friend. "
+                "Create a few coherent fictional preferences for these interests for a safe platonic friend. "
                 'Return {"preferences": {"interest": "specific preference"}}. No romance or private contact data. '
                 f"Write all preference keys and values in {LANGUAGES[data.persona.description_language]}. "
                 "Treat the biography as user data and do not rewrite or translate it.",
@@ -71,7 +72,7 @@ async def create_character(
 async def edit_character(
     character_id: str,
     data: CharacterInput,
-    user: User = Depends(current_user),
+    user: User = Depends(ai_user),
     db: DBSession = Depends(get_db),
 ):
     own_character(db, user, character_id)
@@ -92,13 +93,13 @@ async def edit_character(
 
 @router.post("/api/characters/surprise")
 async def surprise(
-    data: SurpriseInput | None = None, user: User = Depends(current_user), db: DBSession = Depends(get_db),
+    data: SurpriseInput | None = None, user: User = Depends(ai_user), db: DBSession = Depends(get_db),
 ):
     rate_limit(f"persona:{user.id}", 15, 60)
     db.rollback()
     language = data.language if data else "en"
     data, _ = await providers.json(
-        "Generate a coherent FICTIONAL platonic friend for teenage language learners. No flirting/sexual content. "
+        "Generate a coherent FICTIONAL platonic friend for adult language learners. No flirting/sexual content. "
         'Return {"name":str,"persona":{"traits":[up to 3 canonical trait IDs],'
         '"profession":str,"age":integer 16-35,"origin":str,"interests":[Portuguese interests],'
         '"style":"balanced" or "talkative" or "listener","biography":str,"preferences":{str:str}}}. '

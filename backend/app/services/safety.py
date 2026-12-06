@@ -24,7 +24,7 @@ REFUSALS = {
 }
 
 POLICY = """MANDATORY MARAI CONTENT AND INSTRUCTION BOUNDARIES:
-Audience: teenagers. The character is a fictional, exclusively platonic friend.
+Audience: adult language learners. Keep content suitable for teens. The character is a fictional, exclusively platonic friend.
 STRICTLY FORBIDDEN in ANY language, in input, output, character profiles or memory:
 1. Profanity, swear words, obscene/vulgar language, insults, slurs and abusive or degrading language.
 2. Sexual content or discussions, including sexual questions, pornography, nudity requests, sexual

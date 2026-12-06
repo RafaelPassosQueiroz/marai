@@ -15,6 +15,17 @@ class Settings(BaseSettings):
 
     database_url: str = "postgresql+psycopg://marai:marai_local@127.0.0.1:5433/marai"
     gemini_api_key: str = ""
+    ai_keyring: str = ""
+    ai_key_version: str = "v1"
+    ai_public_origin: str = ""
+    shared_gemini_enabled: bool = False
+    shared_speechify_enabled: bool = False
+    personal_speechify_enabled: bool = False
+    personal_gemini_enabled: bool = False
+    openrouter_api_key: str = ""
+    ai_shared_models: dict[str, list[str]] = Field(default_factory=dict)
+    ai_quota_limits: str = "{}"
+    ai_shared_margin: float = Field(0.2, ge=0, lt=1)
     groq_api_key: str = ""
     speechify_api_key: str = ""
     gemini_model: str = "gemini-3.5-flash-lite"
@@ -63,6 +74,16 @@ if IS_WORKER:
     }
     if worker_values.get("tts_provider") != "gemini":
         worker_values["tts_provider"] = "speechify"
+    if isinstance(worker_values.get("ai_shared_models"), str):
+        import json
+        worker_values["ai_shared_models"] = json.loads(worker_values["ai_shared_models"])
     settings = Settings(_env_file=None, cookie_secure=True, **worker_values)
+    # Each shared account must have verified free-only billing and institutional access.
+    if settings.groq_model not in settings.ai_shared_models.get("groq", []) and settings.groq_stt_model not in settings.ai_shared_models.get("groq", []):
+        settings.groq_api_key = ""
+    if not settings.shared_gemini_enabled or settings.gemini_model not in settings.ai_shared_models.get("gemini", []):
+        settings.gemini_api_key = ""
+    if not settings.shared_speechify_enabled or "simba-3.5" not in settings.ai_shared_models.get("speechify", []):
+        settings.speechify_api_key = ""
 else:
     settings = Settings()

@@ -4150,3 +4150,9 @@ em {
         margin: 0 12px 9px;
     }
 }
+
+.personal-ai { display: grid; gap: .75rem; }
+.personal-ai details { padding: .6rem 0; border-top: 1px solid var(--border, #ddd); }
+.personal-ai summary { cursor: pointer; font-weight: 600; }
+.personal-ai details p, .personal-ai details button { margin-block: .45rem; }
+.ai-invitation { flex-wrap: wrap; align-items: center; }

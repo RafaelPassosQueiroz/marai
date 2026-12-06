@@ -1,4 +1,5 @@
 {
+  "keep_vars": true,
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "marai-api",
   "main": ".wrangler/marai-src/worker.py",
@@ -29,7 +30,7 @@
   ],
   "durable_objects": {
     "bindings": [
-      { "name": "PASSWORD_KDF", "class_name": "PasswordKdf" }
+      { "name": "PASSWORD_KDF", "class_name": "PasswordKdf", "script_name": "marai-password-kdf" }
     ]
   },
   "migrations": [

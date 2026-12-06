@@ -111,7 +111,17 @@ async function request<T>(path: string, method = 'GET', data?: unknown, options:
     }
 }
 
+export interface AIStatus {
+    enabled: boolean; gemini: boolean; oauth: boolean; selected?: Partial<Record<'chat' | 'voice' | 'transcription', string>>; speechify?: boolean; disabled?: string[]; connected: string[];
+    shared_chat: boolean; shared_transcription: boolean; shared_voice: boolean;
+}
+
 export const api = {
+    aiStatus: () => request<AIStatus>('/my-ai'),
+    aiConnect: (provider: string, key: string) => request('/my-ai/'+provider, 'PUT', {key}),
+    aiRemove: (provider: string) => request('/my-ai/'+provider, 'DELETE'),
+    aiCheck: (provider: string) => request('/my-ai/'+provider+'/check', 'POST'),
+    aiStart: () => request<{url:string}>('/my-ai/openrouter/start', 'POST'),
     translate: (text: string, source: TranslationLanguage, target: TranslationLanguage) =>
         request<TranslationResult>('/translate', 'POST', { text, source, target }),
     config: () => request<Config>('/config'),

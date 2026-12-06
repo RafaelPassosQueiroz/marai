@@ -53,17 +53,21 @@ function ContributionModal({ onClose }: { onClose: () => void }) {
 
 export function HomeView({
     user,
+    configureAI,
     conversations,
     onNew,
     onOpen,
 }: {
     user: User;
+    configureAI?: () => void;
     conversations: Conversation[];
     characters: Character[];
     onNew: (character?: Character) => void;
     onOpen: (id: string) => void;
 }) {
     const [contributionOpen, setContributionOpen] = useState(false);
+    const storageKey = 'marai:ai-hint:' + user.id;
+    const [dismissed, dismiss] = useState(() => { try { return localStorage.getItem(storageKey) === '1'; } catch { return false; } });
     const latest = conversations[0];
     return (
         <main className="home-page">
@@ -91,6 +95,11 @@ export function HomeView({
                     </button>
                 </div>
             </header>
+            {configureAI && !dismissed && <aside className="settings-info ai-invitation">
+                <div><strong>Converse por mais tempo</strong><p>Conecte sua IA pessoal para usar também os recursos da sua conta.</p></div>
+                <button className="button secondary" onClick={configureAI}>Configurar minha IA</button>
+                <button className="button secondary" onClick={() => { dismiss(true); try { localStorage.setItem(storageKey, '1'); } catch { /* Storage unavailable. */ } }}>Dispensar</button>
+            </aside>}
             <section className="home-hero">
                 <div className="hero-copy">
                     <span className="pill">
