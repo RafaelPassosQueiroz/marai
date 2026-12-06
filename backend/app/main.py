@@ -1,6 +1,5 @@
 """Marai HTTP application composition; business state lives in ViewModels."""
 
-import secrets
 from fastapi import FastAPI, Depends, HTTPException, Request
 from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
@@ -8,7 +7,6 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from starlette.datastructures import MutableHeaders
-from starlette.middleware.sessions import SessionMiddleware
 from sqlalchemy import text
 from sqlalchemy.orm import Session as DBSession
 from .config import BODY_OVERHEAD_BYTES, IS_WORKER, ROOT, settings
@@ -45,24 +43,6 @@ if not IS_WORKER:
         allow_headers=["Content-Type", "X-Marai-Interaction"],
         expose_headers=["Retry-After"],
     )
-# Only OAuth state uses this signed cookie. Persistent login uses revocable server-side sessions.
-oauth_state_secret = settings.oauth_state_secret
-if not IS_WORKER and not oauth_state_secret:
-    state_path = ROOT / ".runtime" / "oauth-state-secret"
-    state_path.parent.mkdir(exist_ok=True)
-    if not state_path.exists():
-        state_path.write_text(secrets.token_urlsafe(48), encoding="utf-8")
-    oauth_state_secret = state_path.read_text().strip()
-if oauth_state_secret:
-    app.add_middleware(
-        SessionMiddleware,
-        secret_key=oauth_state_secret,
-        session_cookie="marai_oauth",
-        same_site="lax",
-        https_only=settings.cookie_secure,
-    )
-
-
 class RequestSafetyMiddleware:
     def __init__(self, app):
         self.app = app
@@ -116,7 +96,6 @@ def health(db: DBSession = Depends(get_db)):
 @app.get("/api/config")
 async def config():
     return {
-        "google_enabled": auth.google_enabled,
         "max_audio_seconds": settings.max_audio_seconds,
         "max_audio_bytes": settings.max_audio_bytes,
         "ai_configured": bool(settings.gemini_api_key or settings.groq_api_key or settings.openrouter_api_key),

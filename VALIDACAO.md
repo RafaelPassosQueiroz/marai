@@ -72,7 +72,6 @@ A execução real de `start.ps1 -SetupOnly` abriu o Docker Desktop, iniciou o Po
 ## Limites da verificação
 
 - **Microfone físico:** não foi gravada a voz nem o ambiente do usuário. O comportamento de dois cliques e falhas foi testado de forma automatizada. A transcrição real foi validada com áudio sintetizado; a permissão e a captura física dependem do navegador/dispositivo no uso real.
-- **Google OAuth:** implementação preparada e erro de configuração verificado. Não houve login Google externo, pois `GOOGLE_CLIENT_ID` e `GOOGLE_CLIENT_SECRET` não foram fornecidos. O login por e-mail/senha foi testado de ponta a ponta.
 - **Gemini TTS opcional:** implementação preparada, mas a validação de áudio usou o padrão Edge. O modo Gemini exige cota/permissão específica do modelo TTS e pode recorrer ao Edge.
 - **Segurança semântica:** os casos descritos passaram; um classificador de linguagem não constitui garantia absoluta de bloqueio de toda formulação possível.
 - **Serviços externos:** a disponibilidade futura depende das cotas, permissões e conectividade dos provedores. O aplicativo mostra erros e permite repetir; não inventa falas para esconder falhas.

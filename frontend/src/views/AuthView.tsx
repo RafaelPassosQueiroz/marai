@@ -8,8 +8,8 @@ import {
     MessageCircle,
     ShieldCheck,
 } from 'lucide-react';
-import { api, googleLoginUrl } from '../services/api';
-import type { Config, User } from '../models/types';
+import { api } from '../services/api';
+import type { User } from '../models/types';
 import { defaultCharacter } from '../models/catalog';
 import { Avatar } from '../components/Avatar';
 import { Scene } from '../components/Scene';
@@ -25,32 +25,20 @@ export function AuthView({
     onLogin,
     onLogout,
     onPasswordReset,
-    config,
 }: {
     user: User | null;
     onLogin: (user: User) => void;
     onLogout: () => Promise<void>;
     onPasswordReset: () => void;
-    config: Config | null;
 }) {
-    const params = new URLSearchParams(location.search);
-    const [mode, setMode] = useState<'login' | 'register' | 'forgot'>(
-        params.has('auth_error') ? 'login' : 'register',
-    );
+    const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('register');
     const [name, setName] = useState('');
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [busy, setBusy] = useState(false);
     const [delivery, setDelivery] = useState<VerificationDelivery>('unknown');
     const [notice, setNotice] = useState('');
-    const [error, setError] = useState(
-        params.get('auth_error') === 'existing'
-            ? 'Esse e-mail já tem uma conta. Entre com sua senha.'
-            : params.has('auth_error')
-              ? 'Não foi possível entrar com o Google. Tente novamente.'
-              : '',
-    );
-    const [googleHelp, setGoogleHelp] = useState(false);
+    const [error, setError] = useState('');
     const registering = mode === 'register';
 
     function changeMode(next: 'login' | 'register' | 'forgot') {
@@ -253,43 +241,6 @@ export function AuthView({
                                     )}
                                 </button>
                             </form>
-                            <div className="divider">
-                                <span>ou continue com</span>
-                            </div>
-                            <button
-                                className="button google full"
-                                onClick={() =>
-                                    config?.google_enabled
-                                        ? location.assign(googleLoginUrl)
-                                        : setGoogleHelp(!googleHelp)
-                                }
-                            >
-                                <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
-                                    <path
-                                        d="M22 12.3c0-.7 0-1.4-.2-2.1H12v4h5.6a4.9 4.9 0 0 1-2.1 3.2v2.7H19c2-1.9 3-4.5 3-7.8"
-                                        fill="#4285F4"
-                                    />
-                                    <path
-                                        d="M12 22c2.8 0 5.2-.9 7-2.5l-3.5-2.7c-1 .7-2.1 1-3.5 1-2.7 0-5-1.8-5.8-4.3H2.6v2.8A10 10 0 0 0 12 22"
-                                        fill="#34A853"
-                                    />
-                                    <path
-                                        d="M6.2 13.5a6 6 0 0 1 0-3.1V7.6H2.6a10 10 0 0 0 0 8.8z"
-                                        fill="#FBBC05"
-                                    />
-                                    <path
-                                        d="M12 6.2c1.5 0 2.9.5 4 1.5l3-3A10 10 0 0 0 2.6 7.6l3.6 2.8A6 6 0 0 1 12 6.2"
-                                        fill="#EA4335"
-                                    />
-                                </svg>{' '}
-                                Google{!config?.google_enabled && <small>Configurar</small>}
-                            </button>
-                            {googleHelp && (
-                                <p className="info" role="status">
-                                    O acesso Google precisa ser habilitado pelo responsável pela instalação.
-                                    Por enquanto, crie sua conta com e-mail e senha.
-                                </p>
-                            )}
                             <div className="auth-benefits">
                                 <span>
                                     <Check size={14} /> Sem provas

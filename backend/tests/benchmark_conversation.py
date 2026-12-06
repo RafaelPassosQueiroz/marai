@@ -262,7 +262,6 @@ if __name__ == "__main__":
     with TemporaryDirectory(prefix="marai-benchmark-db-") as tmp:
         os.environ.update(
             DATABASE_URL="sqlite:///" + (Path(tmp) / "benchmark.sqlite").as_posix(),
-            OAUTH_STATE_SECRET="benchmark-only",
             GEMINI_API_KEY="simulated",
             GROQ_API_KEY="simulated",
             SPEECHIFY_API_KEY="simulated",

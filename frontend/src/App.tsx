@@ -73,7 +73,6 @@ export default function App() {
                 )}
                 <AuthView
                     user={vm.user}
-                    config={vm.config}
                     onLogin={vm.setUser}
                     onLogout={vm.logout}
                     onPasswordReset={vm.clearSession}

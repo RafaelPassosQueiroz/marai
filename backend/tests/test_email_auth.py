@@ -1,6 +1,5 @@
 from datetime import timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
@@ -44,6 +43,46 @@ def reset(client, code, confirmation=NEW_PASSWORD, email="test@example.com"):
         "/api/auth/reset-password",
         json={"email": email, "code": code, "password": NEW_PASSWORD, "password_confirmation": confirmation},
     )
+
+
+def test_account_without_password_can_recover_access_without_losing_data(client, outbox):
+    from app.models import Character, Conversation, Message
+    with database.SessionLocal() as db:
+        account = User(name="Conta antiga", email="legacy@example.com")
+        db.add(account)
+        db.flush()
+        owner = account.id
+        db.add(Session(token_hash="legacy-session", user_id=owner, expires_at=now()+timedelta(days=1)))
+        friend = Character(user_id=owner, name="Liam", appearance={}, persona={}, voice="male")
+        db.add(friend)
+        db.flush()
+        conv = Conversation(user_id=owner, character_id=friend.id, snapshot={}, language="en", level="B1", scene="park")
+        db.add(conv)
+        db.flush()
+        message = Message(conversation_id=conv.id, role="user", content="My history", sequence=0)
+        db.add(message)
+        db.commit()
+        message_id = message.id
+    assert sign_in(client, "legacy@example.com").status_code == 401
+    assert sign_up(client, " LEGACY@example.com ").status_code == 409
+    assert forgot(client, "legacy@example.com").status_code == 202
+    recovery_code = outbox[-1][2]
+    assert reset(client, recovery_code, email="legacy@example.com").status_code == 200
+    assert reset(client, recovery_code, email="legacy@example.com").status_code == 400
+    with database.SessionLocal() as db:
+        assert db.get(Session, "legacy-session") is None
+        assert db.get(Message, message_id).content == "My history"
+    response = sign_in(client, "legacy@example.com", NEW_PASSWORD)
+    assert response.status_code == 200
+    assert response.json()["id"] == owner
+    assert response.json()["email_verified"] is True
+
+
+def test_removed_google_endpoints_and_session_cookie(client):
+    for path in ("/api/auth/google", "/api/auth/google/callback"):
+        assert client.get(path, follow_redirects=False).status_code == 404
+    assert "google_enabled" not in client.get("/api/config").json()
+    assert "marai_oauth" not in client.cookies
 
 
 def test_pending_registration_and_email_uniqueness(client, outbox):
@@ -355,66 +394,6 @@ def test_expired_reset_code_and_login_racing_with_password_change(client, outbox
     assert sign_in(client).status_code == 401
 
 
-@pytest.fixture
-def google(monkeypatch):
-    info = {"email": " FRIEND@GMAIL.COM ", "email_verified": True, "sub": "first-id", "name": "Amigo"}
-
-    async def access_token(request):
-        return {"userinfo": info}
-
-    monkeypatch.setattr(auth, "google_enabled", True)
-    monkeypatch.setattr(auth, "oauth", SimpleNamespace(google=SimpleNamespace(authorize_access_token=access_token)))
-    return info
-
-
-def google_callback(client):
-    return client.get("/api/auth/google/callback", follow_redirects=False)
-
-
-def test_google_deduplicates_without_linking_and_reuses_subject(client, google):
-    assert google_callback(client).status_code == 307
-    user = client.get("/api/auth/me").json()
-    assert user["email_verified"] is True and user["email"] == "friend@gmail.com"
-    assert sign_up(client, "FRIEND@GMAIL.COM").status_code == 409
-    assert client.post("/api/auth/logout").status_code == 200
-    google["email"] = "changed@gmail.com"
-    assert google_callback(client).status_code == 307
-    assert client.get("/api/auth/me").json() == user
-
-    assert sign_up(client, "plain@example.com").status_code == 200
-    user = client.get("/api/auth/me").json()
-    google.update({"sub": "new-id", "email": " PLAIN@EXAMPLE.COM ", "hd": "example.com"})
-    assert google_callback(client).headers["location"].endswith("?auth_error=existing")
-    with database.SessionLocal() as db:
-        assert db.get(User, user["id"]).google_sub is None
-        assert db.scalar(select(func.count()).select_from(User)) == 2
-
-
-def test_non_authoritative_google_email_requires_own_confirmation(client, google, outbox):
-    google["email"] = "google-account@example.com"
-    assert google_callback(client).status_code == 307
-    assert client.get("/api/auth/me").json()["email_verified"] is False
-    assert client.get("/api/conversations").status_code == 403
-    assert len(outbox) == 1
-    assert forgot(client, google["email"]).status_code == 202
-    assert len(outbox) == 1
-    assert verify(client, outbox[0][2]).json()["email_verified"] is True
-
-
-def test_google_claim_must_be_verified_and_workspace_can_confirm_a_legacy_account(client, google):
-    google.update({"email": "student@example.com", "hd": "example.com", "email_verified": False})
-    assert google_callback(client).headers["location"].endswith("?auth_error=google")
-    with database.SessionLocal() as db:
-        legacy = User(name="Conta Workspace", email=google["email"], google_sub=google["sub"])
-        db.add(legacy)
-        db.commit()
-        user_id = legacy.id
-    google["email_verified"] = True
-    assert google_callback(client).status_code == 307
-    assert client.get("/api/auth/me").json()["id"] == user_id
-    assert client.get("/api/auth/me").json()["email_verified"] is True
-
-
 def test_migration_preserves_existing_users_sessions_and_characters(tmp_path, monkeypatch):
     url = f"sqlite:///{(tmp_path / 'migration.db').as_posix()}"
     monkeypatch.setattr(settings, "database_url", url)
@@ -431,6 +410,7 @@ def test_migration_preserves_existing_users_sessions_and_characters(tmp_path, mo
         connection.execute(text("INSERT INTO auth_rate_limits (key,count,expires_at) VALUES ('budget',4,CURRENT_TIMESTAMP)"))
     command.upgrade(config, "head")
     with engine.connect() as connection:
+        assert "google_sub" not in {column["name"] for column in inspect(connection).get_columns("users")}
         assert connection.execute(text("SELECT id, email_verified_at FROM users")).one() == ("u", None)
         assert connection.scalar(text("SELECT user_id FROM sessions")) == "u"
         assert connection.scalar(text("SELECT user_id FROM characters")) == "u"
