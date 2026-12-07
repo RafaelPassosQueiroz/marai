@@ -53,7 +53,6 @@ async def status(user: User = Depends(current_user), db: DB = Depends(get_db)):
         AiCredential.user_id == user.id, func.now().is_not(None)))) if settings.ai_keyring else []
     disabled = {r.provider for r in rows if r.disabled}
     own = {r.provider: unseal(user.id, r.provider, r.version, r.sealed) for r in rows if not r.disabled}
-    enabled = {"gemini": settings.personal_gemini_enabled, "speechify": settings.personal_speechify_enabled}
     config = json.loads(settings.ai_quota_limits)
     services = {
         "chat": [("gemini", settings.gemini_model), ("groq", settings.groq_model), ("openrouter", "openrouter/free")],
@@ -63,8 +62,6 @@ async def status(user: User = Depends(current_user), db: DB = Depends(get_db)):
     for service, choices in services.items():
         for individual in (True, False):
             for provider, model in choices:
-                if individual and not enabled.get(provider, True):
-                    continue
                 if not individual and IS_WORKER and provider != "openrouter" and model not in settings.ai_shared_models.get(provider, []):
                     continue
                 key = own.get(provider) if individual else getattr(settings, provider + "_api_key")
@@ -84,7 +81,7 @@ async def status(user: User = Depends(current_user), db: DB = Depends(get_db)):
                    if (limit := limits.get(name)) is not None and name in data)
         if cooldown <= instant and not full:
             selected.setdefault(service, label)
-    return {"speechify": enabled["speechify"], "enabled": bool(settings.ai_keyring), "gemini": enabled["gemini"],
+    return {"speechify": True, "enabled": bool(settings.ai_keyring), "gemini": True,
             "oauth": bool(settings.ai_public_origin and settings.ai_keyring), "connected": [r.provider for r in rows],
             "disabled": sorted(disabled), "selected": selected,
             "shared_chat": any(e[:2] == ("chat","shared") for e in entries),
@@ -156,10 +153,6 @@ async def connect(provider: Literal["groq","gemini","speechify"], data: SecretIn
     owner, digest = user.id, session_digest(request)
     db.rollback()
     cryptor(settings.ai_key_version)
-    if provider == "speechify" and not settings.personal_speechify_enabled:
-        raise HTTPException(403, "A conexão pessoal de voz está indisponível.")
-    if provider == "gemini" and not settings.personal_gemini_enabled:
-        raise HTTPException(403, "O Gemini pessoal está indisponível.")
     rate_limit("ai-connect:" + owner, 8)
     key = data.key.get_secret_value().strip()
     if not (8 <= len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
@@ -171,10 +164,6 @@ async def connect(provider: Literal["groq","gemini","speechify"], data: SecretIn
 
 @router.post("/{provider}/check")
 async def check(provider: Provider, request: Request, user: User = Depends(current_user), db: DB = Depends(get_db)):
-    if provider == "speechify" and not settings.personal_speechify_enabled:
-        raise HTTPException(403, "A conexão pessoal de voz está indisponível.")
-    if provider == "gemini" and not settings.personal_gemini_enabled:
-        raise HTTPException(403, "O Gemini pessoal está indisponível.")
     row = db.scalar(select(AiCredential).where(AiCredential.user_id == user.id, AiCredential.provider == provider, func.now().is_not(None)))
     if not row:
         raise HTTPException(404, "Conecte sua conta primeiro.")

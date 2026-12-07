@@ -20,8 +20,6 @@ class Settings(BaseSettings):
     ai_public_origin: str = ""
     shared_gemini_enabled: bool = False
     shared_speechify_enabled: bool = False
-    personal_speechify_enabled: bool = False
-    personal_gemini_enabled: bool = False
     openrouter_api_key: str = ""
     ai_shared_models: dict[str, list[str]] = Field(default_factory=dict)
     ai_quota_limits: str = "{}"

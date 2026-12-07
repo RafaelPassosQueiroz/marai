@@ -104,7 +104,6 @@ export function PersonalAI({ enabled, outcome }: { enabled: boolean; outcome: st
             <div className="ai-provider-list">
             {providers.map(p => {
                 const connected = status?.connected.includes(p);
-                const available = p === 'gemini' ? status?.gemini : p === 'speechify' ? status?.speechify : true;
                 return <details key={p} className="ai-provider-card" aria-labelledby={'ai-heading-' + p}>
                     <summary className="ai-provider-header">
                         <h3 id={'ai-heading-' + p}>{names[p]}</h3>
@@ -134,10 +133,12 @@ export function PersonalAI({ enabled, outcome }: { enabled: boolean; outcome: st
                             </div>
                             <form onSubmit={e => {
                                 e.preventDefault();
-                                if (busy || !status || !available) return;
                                 const value = values[p] || '';
-                                setValues(v => ({...v, [p]: ''}));
-                                void action(() => api.aiConnect(p, value), names[p] + ' conectado. Sua chave foi validada.');
+                                if (busy || !value.trim()) return;
+                                void action(async () => {
+                                    await api.aiConnect(p, value);
+                                    setValues(current => current[p] === value ? {...current, [p]: ''} : current);
+                                }, names[p] + ' conectado. Sua chave foi validada.');
                             }}>
                                 <h4>2. Volte ao Marai e cole a chave aqui</h4>
                                 <label htmlFor={'ai-key-' + p}>{connected ? 'Substituir chave de API do ' : 'Chave de API do '}{names[p]}</label>
@@ -147,8 +148,7 @@ export function PersonalAI({ enabled, outcome }: { enabled: boolean; outcome: st
                                     value={values[p] || ''} onChange={e => setValues({...values, [p]: e.target.value})}
                                     aria-describedby={'ai-help-' + p} />
                                 <p id={'ai-help-' + p}>A chave fica protegida e será usada somente pela sua conta.</p>
-                                {!available && status && <p>A conexão com {names[p]} ainda está indisponível nesta instalação.</p>}
-                                <button className="button primary" disabled={busy || !status || !available}>Validar e conectar {names[p]}</button>
+                                <button className="button primary" disabled={busy || !values[p]?.trim()}>Validar e conectar {names[p]}</button>
                             </form>
                         </div>}
                         {p === 'gemini' && <p className="ai-provider-note">No Gemini gratuito, evite dados pessoais e confidenciais. O Google pode revisar o conteúdo para melhorar seus serviços.</p>}

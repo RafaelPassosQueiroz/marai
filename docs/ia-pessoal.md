@@ -38,8 +38,8 @@ Para criar o primeiro valor de `AI_KEYRING` no Windows, a partir da raiz, o coma
 | --- | --- |
 | `AI_KEY_VERSION` | `v1` |
 | `AI_PUBLIC_ORIGIN` | A origem HTTPS real exibida pelo dashboard para a aplicação, sem caminho, query ou fragmento. O callback é essa origem seguida de `/api/my-ai/openrouter/callback`. |
-| `PERSONAL_GEMINI_ENABLED`, `SHARED_GEMINI_ENABLED` | `false` até verificar elegibilidade, privacidade e acesso da instituição. Habilite cada modalidade verificada com `true`. |
-| `PERSONAL_SPEECHIFY_ENABLED`, `SHARED_SPEECHIFY_ENABLED` | `false` até confirmar os direitos de uso da respectiva modalidade. Para a chave institucional também confirme o bloqueio de cobranças. |
+| `SHARED_GEMINI_ENABLED` | `false` até verificar elegibilidade, privacidade e acesso da conta compartilhada da instituição. Habilite com `true` após essa verificação. |
+| `SHARED_SPEECHIFY_ENABLED` | `false` até confirmar os direitos de uso da conta institucional e o bloqueio de cobranças. |
 | `TTS_PROVIDER` | `speechify` |
 | `AI_SHARED_MODELS` | `{}` bloqueia Gemini, Groq e Speechify compartilhados no Worker. Para manter conversação, transcrição e voz institucionais, preencha antes de publicar com os modelos efetivamente gratuitos e habilitados para suas contas. |
 | `AI_SHARED_MARGIN` | `0.20` reserva 20% das cotas configuradas para a modalidade compartilhada. |
@@ -198,3 +198,8 @@ O acesso ao Marai utiliza cadastro e login por e-mail e senha. As rotas de login
 Contas existentes sem senha podem utilizar Esqueci minha senha para receber um código no e-mail cadastrado e definir uma senha. A confirmação exige o código temporário de uso único, mantém a identidade da conta e revoga sessões anteriores. A revisão Alembic 006 remove somente a antiga coluna google_sub. Ela deve ser aplicada pelo responsável após backup. A reversão da estrutura não recupera os identificadores externos removidos. Os comandos deste guia que fixavam a revisão 005 devem usar a revisão 006 para esta versão.
 
 As configurações GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI e OAUTH_STATE_SECRET deixaram de ser lidas pela aplicação. Os Secrets antigos podem ser excluídos manualmente do dashboard. O cliente de login Google Cloud também pode ser revogado manualmente se não for utilizado por outra aplicação.
+
+
+### Validação das chaves pessoais
+
+A conexão de chaves pessoais Gemini, Groq e Speechify fica disponível ao preencher o campo protegido. O backend verifica a credencial no provedor, cifra o valor antes de salvar e revalida a sessão. Falhas de validação mantêm a chave somente no campo em memória para correção ou nova tentativa. As antigas variáveis PERSONAL_GEMINI_ENABLED e PERSONAL_SPEECHIFY_ENABLED foram removidas. As verificações de conta compartilhada continuam usando suas configurações próprias.

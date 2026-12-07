@@ -63,9 +63,7 @@ async def ai_user(request: Request, user: User = Depends(current_user), db: Sess
 
 def personal(provider):
     ctx = _context.get()
-    if provider == "speechify" and not settings.personal_speechify_enabled:
-        return None
-    if not ctx or provider not in ctx[2] or (provider == "gemini" and not settings.personal_gemini_enabled):
+    if not ctx or provider not in ctx[2]:
         return None
     revision, version, data = ctx[2][provider]
     return unseal(ctx[1], provider, version, data)

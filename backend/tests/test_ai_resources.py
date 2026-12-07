@@ -30,7 +30,6 @@ from conftest import register
 def keys(monkeypatch):
     monkeypatch.setattr(settings, "ai_keyring", json.dumps({"v1": os.urandom(32).hex()}))
     monkeypatch.setattr(settings, "ai_public_origin", "https://marai.example")
-    monkeypatch.setattr(settings, "personal_gemini_enabled", True)
 
 
 @contextmanager
@@ -74,6 +73,42 @@ def test_management_isolation_and_replace(client, monkeypatch):
     assert client.get("/api/my-ai").json()["connected"] == ["groq"]
     assert client.delete("/api/my-ai/groq").is_success
     assert client.get("/api/my-ai").json()["connected"] == []
+
+
+@pytest.mark.parametrize("provider", ["gemini", "groq", "speechify"])
+def test_personal_credentials_connect_validate_and_become_usable(client, monkeypatch, provider):
+    calls = []
+
+    async def verified(name, key):
+        calls.append(name)
+
+    monkeypatch.setattr(ai_settings, "validate", verified)
+    register(client)
+    response = client.put("/api/my-ai/" + provider, json={"key": "simulated-personal-key"})
+    assert response.status_code == 200
+    assert provider in client.get("/api/my-ai").json()["connected"]
+    assert client.post("/api/my-ai/" + provider + "/check").status_code == 200
+    assert calls == [provider, provider]
+    with database.SessionLocal() as db:
+        row = db.scalars(select(AiCredential)).one()
+        assert row.sealed != "simulated-personal-key"
+        credentials = {provider: (row.revision, row.version, row.sealed)}
+        with actor(row.user_id, credentials):
+            assert resources.personal(provider) == "simulated-personal-key"
+
+
+def test_rejected_replacement_keeps_previous_personal_credential(client, monkeypatch):
+    async def verified(name, key):
+        if key == "simulated-invalid-key":
+            raise HTTPException(422, "A chave é inválida ou foi revogada.")
+
+    monkeypatch.setattr(ai_settings, "validate", verified)
+    register(client)
+    assert client.put("/api/my-ai/gemini", json={"key": "simulated-original-key"}).status_code == 200
+    assert client.put("/api/my-ai/gemini", json={"key": "simulated-invalid-key"}).status_code == 422
+    with database.SessionLocal() as db:
+        row = db.scalars(select(AiCredential)).one()
+        assert resources.unseal(row.user_id, row.provider, row.version, row.sealed) == "simulated-original-key"
 
 
 def test_pkce_is_bound_to_live_session_and_one_use(client, monkeypatch):

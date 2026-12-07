@@ -221,7 +221,7 @@ it('expands every provider independently and keeps key fields editable when conn
         ai_configured: true, personal_ai: true});
     vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: false, speechify: false, oauth: false,
         connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
-    const connect = vi.spyOn(api, 'aiConnect');
+    const connect = vi.spyOn(api, 'aiConnect').mockResolvedValue({ok: true});
     await render();
     await click('Configurar minha IA');
     const cards = Array.from(container.querySelectorAll<HTMLDetailsElement>('.ai-provider-card'));
@@ -243,8 +243,8 @@ it('expands every provider independently and keeps key fields editable when conn
     }
     const gemini = cards[0];
     await act(async () => gemini.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles:true, cancelable:true})));
-    expect(connect).not.toHaveBeenCalled();
-    expect(gemini.querySelector<HTMLButtonElement>('button[type=submit], form button')?.disabled).toBe(true);
+    expect(connect).toHaveBeenCalledWith('gemini', 'simulated-pasted-value');
+    expect(gemini.querySelector<HTMLInputElement>('input')?.value).toBe('');
 });
 
 it('offers email authentication without Google sign-in or configuration controls', async () => {
@@ -258,4 +258,27 @@ it('offers email authentication without Google sign-in or configuration controls
     expect(button('Entrar no Marai')).toBeDefined();
     expect(button('Esqueci minha senha')).toBeDefined();
     expect(container.textContent).not.toContain('Google');
+});
+
+it.each(['gemini', 'groq', 'speechify'])('allows validating %s after paste and keeps the key on rejection', async provider => {
+    vi.mocked(api.me).mockResolvedValue(verifiedUser);
+    vi.mocked(api.config).mockResolvedValue({max_audio_seconds: 120, max_audio_bytes: 1000,
+        ai_configured: true, personal_ai: true});
+    vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: false, speechify: false, oauth: false,
+        connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
+    const connect = vi.spyOn(api, 'aiConnect').mockRejectedValue(new ApiError('A chave é inválida.', 422));
+    await render();
+    await click('Configurar minha IA');
+    const input = container.querySelector<HTMLInputElement>('#ai-key-' + provider)!;
+    const card = input.closest<HTMLDetailsElement>('.ai-provider-card')!;
+    await act(async () => card.querySelector('summary')!.click());
+    const submit = card.querySelector<HTMLButtonElement>('form button')!;
+    expect(submit.disabled).toBe(true);
+    await fill('#ai-key-' + provider, 'simulated-pasted-key');
+    expect(submit.disabled).toBe(false);
+    await act(async () => submit.click());
+    expect(connect).toHaveBeenCalledWith(provider, 'simulated-pasted-key');
+    expect(container.querySelector('.ai-feedback')?.textContent).toBe('A chave é inválida.');
+    expect(input.value).toBe('simulated-pasted-key');
+    expect(submit.disabled).toBe(false);
 });
