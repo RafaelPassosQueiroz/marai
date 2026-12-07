@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { Appearance, Character, Language, Level, Persona, Scene } from '../models/types';
-import { defaultCharacter } from '../models/catalog';
+import { defaultAppearances, defaultCharacter } from '../models/catalog';
 import { hairstyles, withVoicePresentation } from '../models/avatarOptions';
 import type { AppearanceCategory } from '../models/avatarOptions';
 import { api } from '../services/api';
@@ -13,8 +13,8 @@ export function useEditorViewModel(
     const [character, setCharacter] = useState<Character>(() =>
         withVoicePresentation(structuredClone(initial ?? defaultCharacter)),
     );
-    const [step, setStep] = useState(0);
-    const [category, setCategory] = useState<AppearanceCategory>('voice');
+    const [step, updateStep] = useState(0);
+    const [category, updateCategory] = useState<AppearanceCategory>('voice');
     const [language, setLanguage] = useState<Language>(
         initial?.persona.description_language ?? 'en',
     );
@@ -23,6 +23,42 @@ export function useEditorViewModel(
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState('');
     const [saved, setSaved] = useState(false);
+
+    const [voiceSelected, setVoiceSelected] = useState(Boolean(initial));
+    const identityCompleted = useRef(Boolean(initial));
+
+    function identityValid() {
+        if (!character.name.trim() || !voiceSelected) {
+            setError(!character.name.trim() ? 'Dê um nome ao seu amigo.' : 'Selecione a voz do seu amigo.');
+            updateStep(1);
+            updateCategory('voice');
+            return false;
+        }
+        setError('');
+        return true;
+    }
+    function setStep(next: number) {
+        if (next > 1) {
+            if (!identityValid()) return;
+            identityCompleted.current = true;
+        }
+        updateStep(next);
+    }
+    function setCategory(next: AppearanceCategory) {
+        if (next !== 'voice') {
+            if (!identityValid()) return;
+            identityCompleted.current = true;
+        }
+        updateCategory(next);
+    }
+    function selectVoice(voice: Character['voice']) {
+        setVoiceSelected(true);
+        setSaved(false);
+        setCharacter(c => withVoicePresentation({
+            ...c, voice,
+            appearance: identityCompleted.current ? c.appearance : structuredClone(defaultAppearances[voice]),
+        }));
+    }
 
     function appearance<K extends keyof Appearance>(key: K, value: Appearance[K]) {
         setSaved(false);
@@ -62,8 +98,8 @@ export function useEditorViewModel(
         setBusy(true);
         setError('');
         try {
-            const generated = await api.surprise(language);
-            setCharacter((c) => ({ ...c, ...generated }));
+            const generated = await api.surprise(language, voiceSelected ? character.voice : undefined);
+            setCharacter(c => ({ ...c, name: c.name.trim() ? c.name : generated.name, persona: generated.persona }));
             randomAppearance();
         } catch (error) {
             setError((error as Error).message);
@@ -72,11 +108,7 @@ export function useEditorViewModel(
         }
     }
     async function save(start = false) {
-        if (!character.name.trim()) {
-            setError('Dê um nome ao seu amigo.');
-            setStep(1);
-            return;
-        }
+        if (!identityValid()) return;
         setBusy(true);
         setError('');
         try {
@@ -111,6 +143,8 @@ export function useEditorViewModel(
         },
         step,
         setStep,
+        voiceSelected,
+        selectVoice,
         category,
         setCategory,
         language,

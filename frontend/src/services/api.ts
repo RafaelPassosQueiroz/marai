@@ -111,7 +111,7 @@ async function request<T>(path: string, method = 'GET', data?: unknown, options:
 }
 
 export interface AIStatus {
-    enabled: boolean; gemini: boolean; oauth: boolean; selected?: Partial<Record<'chat' | 'voice' | 'transcription', string>>; speechify?: boolean; disabled?: string[]; connected: string[];
+    enabled: boolean; gemini: boolean; selected?: Partial<Record<'chat' | 'voice' | 'transcription', string>>; speechify?: boolean; disabled?: string[]; connected: string[];
     shared_chat: boolean; shared_transcription: boolean; shared_voice: boolean;
 }
 
@@ -120,7 +120,6 @@ export const api = {
     aiConnect: (provider: string, key: string) => request('/my-ai/'+provider, 'PUT', {key}),
     aiRemove: (provider: string) => request('/my-ai/'+provider, 'DELETE'),
     aiCheck: (provider: string) => request('/my-ai/'+provider+'/check', 'POST'),
-    aiStart: () => request<{url:string}>('/my-ai/openrouter/start', 'POST'),
     translate: (text: string, source: TranslationLanguage, target: TranslationLanguage) =>
         request<TranslationResult>('/translate', 'POST', { text, source, target }),
     config: () => request<Config>('/config'),
@@ -145,8 +144,8 @@ export const api = {
             character,
             { timeout: 180_000 },
         ),
-    surprise: (language: Language) =>
-        request<Pick<Character, 'name' | 'persona'>>('/characters/surprise', 'POST', { language }, { timeout: 120_000 }),
+    surprise: (language: Language, voice?: Character['voice']) =>
+        request<Pick<Character, 'name' | 'persona'>>('/characters/surprise', 'POST', { language, voice }, { timeout: 120_000 }),
     conversations: () => request<Conversation[]>('/conversations'),
     conversation: (id: string, options?: RequestOptions) => request<Conversation>(`/conversations/${id}?limit=40`, 'GET', undefined, options),
     history: (id: string, before: number, signal?: AbortSignal) =>

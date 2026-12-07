@@ -57,6 +57,10 @@ export function EditorView({
                         : 'Dê vida à sua próxima conversa.'}
                 </h1>
                 <p>Um pouco de imaginação. Um amigo do seu jeito.</p>
+                {step > 0 && <button className="button surprise" disabled={busy} onClick={vm.surprise}>
+                    {busy ? <LoaderCircle className="spin" size={17} /> : <Dices size={17} />}
+                    Personalização aleatória
+                </button>}
             </div>
             <nav className="steps" aria-label="Etapas de criação">
                 {['Conversação', 'Aparência', 'Personalidade e identidade'].map((label, index) => (
@@ -126,6 +130,8 @@ export function EditorView({
                             onAppearanceChange={vm.appearance}
                             onCharacterChange={vm.setCharacter}
                             busy={busy}
+                            voiceSelected={vm.voiceSelected}
+                            onVoiceChange={vm.selectVoice}
                         />
                     )}
                     {step === 2 && (
@@ -137,19 +143,7 @@ export function EditorView({
                                     </span>
                                     <h2>{t('Mais que um rostinho.')}</h2>
                                 </div>
-                                <button
-                                    className="button surprise"
-                                    lang="pt-BR"
-                                    disabled={busy}
-                                    onClick={vm.surprise}
-                                >
-                                    {busy ? (
-                                        <LoaderCircle className="spin" size={16} />
-                                    ) : (
-                                        <Dices size={17} />
-                                    )}{' '}
-                                    Surpreenda-me
-                                </button>
+
                             </div>
                             <p className="optional-note">
                                 {t(

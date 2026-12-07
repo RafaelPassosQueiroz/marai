@@ -443,6 +443,7 @@ def test_surprise_uses_selected_language_without_changing_canonical_ids(
 
     async def generate(system, messages, **kwargs):
         assert f"ALL preference keys/values in {LANGUAGES[language]}" in system
+        assert "Character voice/gender: female" in system
         return {
             "name": "Alex",
             "persona": {
@@ -454,7 +455,7 @@ def test_surprise_uses_selected_language_without_changing_canonical_ids(
         }, "test"
 
     monkeypatch.setattr(providers, "json", generate)
-    response = client.post("/api/characters/surprise", json={"language": language})
+    response = client.post("/api/characters/surprise", json={"language": language, "voice": "female"})
     assert response.status_code == 200, response.text
     persona = response.json()["persona"]
     assert persona["description_language"] == language

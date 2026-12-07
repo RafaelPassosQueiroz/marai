@@ -21,9 +21,19 @@ export function Avatar({
         : angular
           ? 'M133 151Q140 100 211 99Q280 96 290 150L283 243L258 284L216 311L171 287L143 248Z'
           : 'M133 154Q130 104 200 97Q276 91 289 148L285 226Q279 280 239 301Q217 315 195 300Q149 278 140 230Z';
+    const eyeShape = (cx: number) => a.eyes === 'round'
+        ? `M${cx - 19} 198Q${cx} 173 ${cx + 19} 199Q${cx} 219 ${cx - 19} 198Z`
+        : a.eyes === 'relaxed'
+          ? `M${cx - 21} 198Q${cx} 190 ${cx + 19} 198Q${cx} 214 ${cx - 21} 198Z`
+          : `M${cx - 22} 199Q${cx} 179 ${cx + 19} 198Q${cx} 217 ${cx - 22} 199Z`;
     return (
         <svg viewBox={viewBox} className={`avatar ${className}`} role="img" aria-label={name}>
             <defs>
+                {[171, 253].map((cx, index) => (
+                    <clipPath key={cx} id={`${id}eye-${index}`}>
+                        <path d={eyeShape(cx)} />
+                    </clipPath>
+                ))}
                 <clipPath id={`${id}hat-hair`}>
                     <rect x="0" y="137" width="420" height="443" />
                 </clipPath>
@@ -136,24 +146,20 @@ export function Avatar({
             {[171, 253].map((cx, index) => (
                 <g key={cx}>
                     <path
-                        d={
-                            a.eyes === 'round'
-                                ? `M${cx - 19} 198Q${cx} 173 ${cx + 19} 199Q${cx} 219 ${cx - 19} 198Z`
-                                : a.eyes === 'relaxed'
-                                  ? `M${cx - 21} 198Q${cx} 190 ${cx + 19} 198Q${cx} 214 ${cx - 21} 198Z`
-                                  : `M${cx - 22} 199Q${cx} 179 ${cx + 19} 198Q${cx} 217 ${cx - 22} 199Z`
-                        }
+                        d={eyeShape(cx)}
                         fill="#fffaf0"
                     />
-                    <ellipse
-                        cx={cx + 5}
-                        cy="199"
-                        rx="8.5"
-                        ry={a.eyes === 'relaxed' ? 9 : 12}
-                        fill={a.eye_color}
-                    />
-                    <ellipse cx={cx + 6} cy="199" rx="4.5" ry="8.5" fill="#262727" />
-                    <circle cx={cx + 8} cy="194" r="2.5" fill="white" />
+                    <g clipPath={`url(#${id}eye-${index})`}>
+                        <ellipse
+                            cx={cx + 5}
+                            cy="199"
+                            rx="8.5"
+                            ry={a.eyes === 'relaxed' ? 9 : 12}
+                            fill={a.eye_color}
+                        />
+                        <ellipse cx={cx + 6} cy="199" rx="4.5" ry="8.5" fill="#262727" />
+                        <circle cx={cx + 8} cy="194" r="2.5" fill="white" />
+                    </g>
                     <path
                         d={`M${cx - 22} 199Q${cx} ${a.eyes === 'relaxed' ? 190 : 179} ${cx + 19} 198`}
                         stroke="#42342a"

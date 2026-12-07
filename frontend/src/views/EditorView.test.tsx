@@ -17,6 +17,7 @@ it('configures language first, localizes descriptions, scrolls between steps and
     const root = createRoot(container);
     const character = structuredClone(defaultCharacter);
     character.id = 'existing-character';
+    character.name = 'Amigo';
     character.voice = 'female';
     character.persona.biography = '日本の海の近くで育ちました。';
     vi.mocked(api.saveCharacter).mockImplementation(async (value) => value);

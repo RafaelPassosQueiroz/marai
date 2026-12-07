@@ -4,6 +4,7 @@ import type { Appearance, Character, Language } from '../models/types';
 import { hairstyles, withVoicePresentation } from '../models/avatarOptions';
 import type { AppearanceCategory, HairLength } from '../models/avatarOptions';
 import { characterText } from '../models/characterCopy';
+import { defaultAppearances } from '../models/catalog';
 import { Avatar } from '../components/Avatar';
 
 const categories = [
@@ -31,6 +32,8 @@ export function AppearanceEditor({
     onAppearanceChange,
     onCharacterChange,
     busy,
+    voiceSelected = true,
+    onVoiceChange,
 }: {
     character: Character;
     language: Language;
@@ -39,6 +42,8 @@ export function AppearanceEditor({
     onAppearanceChange: <K extends keyof Appearance>(key: K, value: Appearance[K]) => void;
     onCharacterChange: (character: Character) => void;
     busy: boolean;
+    voiceSelected?: boolean;
+    onVoiceChange?: (voice: Character['voice']) => void;
 }) {
     const a = character.appearance;
     const t = (text: string) => characterText(language, text);
@@ -242,19 +247,16 @@ export function AppearanceEditor({
                                     key={voice}
                                     type="button"
                                     disabled={busy}
-                                    aria-pressed={character.voice === voice}
-                                    className={`voice-choice ${character.voice === voice ? 'is-selected' : ''}`}
-                                    onClick={() =>
-                                        onCharacterChange(
-                                            withVoicePresentation({ ...character, voice }),
-                                        )
-                                    }
+                                    aria-pressed={voiceSelected && character.voice === voice}
+                                    className={`voice-choice ${voiceSelected && character.voice === voice ? 'is-selected' : ''}`}
+                                    onClick={() => onVoiceChange
+                                        ? onVoiceChange(voice)
+                                        : onCharacterChange(withVoicePresentation({ ...character, voice }))}
                                 >
                                     <span className="gender-miniature" aria-hidden="true">
                                         <Avatar
                                             appearance={
-                                                withVoicePresentation({ ...character, voice })
-                                                    .appearance
+                                                defaultAppearances[voice]
                                             }
                                             viewBox={crops.face}
                                         />
@@ -262,7 +264,7 @@ export function AppearanceEditor({
                                     <strong>
                                         {t(voice === 'female' ? 'Feminino' : 'Masculino')}
                                     </strong>
-                                    {character.voice === voice && <Check size={15} />}
+                                    {voiceSelected && character.voice === voice && <Check size={15} />}
                                 </button>
                             ))}
                         </div>

@@ -1,17 +1,11 @@
 """Authenticated personal AI configuration. Provider secrets are write-only."""
 import asyncio
-import base64
-from datetime import timedelta
-from hashlib import sha256
-import secrets
 import json
 from time import time
 from typing import Literal
-from urllib.parse import urlencode, urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import RedirectResponse
 from pydantic import BaseModel, SecretStr
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
@@ -19,7 +13,7 @@ from sqlalchemy.orm import Session as DB
 
 from ..config import IS_WORKER, settings
 from ..database import get_db
-from ..models import AiCapacity, AiCredential, AiGrant, Session, User, now, uid
+from ..models import AiCapacity, AiCredential, Session, User, uid
 from ..security import current_user, rate_limit, session_digest
 from ..services.ai_resources import cryptor, quota_identity, seal, unseal
 
@@ -82,7 +76,7 @@ async def status(user: User = Depends(current_user), db: DB = Depends(get_db)):
         if cooldown <= instant and not full:
             selected.setdefault(service, label)
     return {"speechify": True, "enabled": bool(settings.ai_keyring), "gemini": True,
-            "oauth": bool(settings.ai_public_origin and settings.ai_keyring), "connected": [r.provider for r in rows],
+            "connected": [r.provider for r in rows],
             "disabled": sorted(disabled), "selected": selected,
             "shared_chat": any(e[:2] == ("chat","shared") for e in entries),
             "shared_voice": any(e[:2] == ("voice","shared") for e in entries),
@@ -148,7 +142,7 @@ async def validate(provider, key):
 
 
 @router.put("/{provider}")
-async def connect(provider: Literal["groq","gemini","speechify"], data: SecretInput, request: Request,
+async def connect(provider: Provider, data: SecretInput, request: Request,
                   user: User = Depends(current_user), db: DB = Depends(get_db)):
     owner, digest = user.id, session_digest(request)
     db.rollback()
@@ -185,60 +179,5 @@ async def check(provider: Provider, request: Request, user: User = Depends(curre
 async def disconnect(provider: Provider, request: Request, user: User = Depends(current_user), db: DB = Depends(get_db)):
     live(db, user.id, session_digest(request))
     db.execute(delete(AiCredential).where(AiCredential.user_id == user.id, AiCredential.provider == provider))
-    if provider == "openrouter":
-        db.execute(delete(AiGrant).where(AiGrant.session_hash.in_(select(Session.token_hash).where(Session.user_id == user.id))))
     db.commit()
     return {"ok": True}
-
-
-@router.post("/openrouter/start")
-async def start(request: Request, user: User = Depends(current_user), db: DB = Depends(get_db)):
-    origin = urlsplit(settings.ai_public_origin)
-    if origin.scheme != "https" or not origin.hostname or origin.username or origin.password or origin.path not in ("","/") or origin.query or origin.fragment:
-        raise HTTPException(503, "A conexão automática está indisponível.")
-    digest = session_digest(request)
-    live(db, user.id, digest)
-    state, verifier = secrets.token_urlsafe(32), secrets.token_urlsafe(48)
-    version, ciphertext = seal(digest, "pkce", verifier)
-    values = dict(state_hash=sha256(state.encode()).hexdigest(), verifier=ciphertext,
-                  version=version, expires_at=now()+timedelta(minutes=10))
-    db.execute(insert(AiGrant).values(session_hash=digest, **values).on_conflict_do_update(index_elements=["session_hash"], set_=values))
-    db.commit()
-    query = urlencode({"callback_url": settings.ai_public_origin.rstrip("/")+"/api/my-ai/openrouter/callback",
-                       "code_challenge_method": "S256", "key_label": "Marai", "state": state,
-                       "code_challenge": base64.urlsafe_b64encode(sha256(verifier.encode()).digest()).decode().rstrip("=")})
-    return {"url": "https://openrouter.ai/auth?" + query}
-
-
-@router.get("/openrouter/callback")
-async def callback(request: Request, state: str = "", code: str = "", user: User = Depends(current_user), db: DB = Depends(get_db)):
-    owner, digest = user.id, session_digest(request)
-    redirect = lambda result: RedirectResponse("/?my_ai="+result, status_code=303, headers={"Referrer-Policy":"no-referrer","Cache-Control":"no-store"})
-    if not code or len(code)>2048 or not state or len(state)>128:
-        return redirect("cancelled")
-    claim = secrets.token_hex(32)
-    grant = db.execute(update(AiGrant).where(AiGrant.session_hash == digest, AiGrant.expires_at > func.now(),
-        AiGrant.state_hash == sha256(state.encode()).hexdigest()).values(state_hash=claim).returning(AiGrant.version, AiGrant.verifier)).first()
-    if not grant:
-        return redirect("expired")
-    verifier = unseal(digest, "pkce", *grant)
-    db.commit()
-    try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
-            response = await client.post("https://openrouter.ai/api/v1/auth/keys", json={
-                "code":code,"code_verifier":verifier,"code_challenge_method":"S256"})
-        response.raise_for_status()
-        key = response.json()["key"]
-        if not isinstance(key,str) or not key:
-            return redirect("failed")
-        try:
-            await validate("openrouter", key)
-        except HTTPException:
-            return redirect("failed")
-        live(db, owner, digest)
-        if not db.execute(delete(AiGrant).where(AiGrant.session_hash == digest, AiGrant.state_hash == claim)).rowcount:
-            return redirect("expired")
-        save(db, owner, digest, "openrouter", key)
-    except (KeyError, TypeError, ValueError, httpx.HTTPError):
-        return redirect("failed")
-    return redirect("connected")

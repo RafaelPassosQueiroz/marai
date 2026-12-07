@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, Edit3, LoaderCircle, LogOut, ShieldCheck, Trash2 } from 'lucide-react';
 import type { Conversation } from './models/types';
 import { useAppViewModel } from './viewmodels/useAppViewModel';
+import { api } from './services/api';
 import { PersonalAI } from './components/PersonalAI';
 import { Sidebar } from './components/Sidebar';
 import { Modal } from './components/Modal';
@@ -13,14 +14,31 @@ import { ConversationView } from './views/ConversationView';
 
 export default function App() {
     const vm = useAppViewModel();
-    const [outcome] = useState(() => new URLSearchParams(location.search).get('my_ai'));
-    const [settingsOpen, setSettingsOpen] = useState(Boolean(outcome));
+    const [settingsOpen, setSettingsOpen] = useState(false);
+    const [aiInvitation, setAiInvitation] = useState(false);
+    const dismissedInvitation = useRef<string | null>(null);
     useEffect(() => {
-        if (!outcome) return;
-        const url = new URL(location.href);
-        url.searchParams.delete('my_ai');
-        history.replaceState(history.state, '', url);
-    }, [outcome]);
+        let mounted = true;
+        if (!vm.user) {
+            dismissedInvitation.current = null;
+            setAiInvitation(false);
+        }
+        if (vm.user?.email_verified && vm.config?.personal_ai) {
+            const owner = vm.user.id;
+            void api.aiStatus().then(status => {
+                if (mounted && dismissedInvitation.current !== owner && status.connected.length === 0) setAiInvitation(true);
+            }).catch(() => {});
+        }
+        return () => { mounted = false; };
+    }, [vm.user?.id, vm.user?.email_verified, vm.config?.personal_ai]);
+    function dismissAiInvitation() {
+        dismissedInvitation.current = vm.user?.id ?? null;
+        setAiInvitation(false);
+    }
+    function openSettings() {
+        dismissAiInvitation();
+        setSettingsOpen(true);
+    }
     const [managing, setManaging] = useState<Conversation | null>(null);
     const [title, setTitle] = useState('');
     const [deleting, setDeleting] = useState(false);
@@ -90,7 +108,7 @@ export default function App() {
                 onNew={() => { setSettingsOpen(false); vm.editCharacter(); }}
                 onOpen={(id) => { setSettingsOpen(false); void vm.openConversation(id); }}
                 onManage={manage}
-                onSettings={() => setSettingsOpen(true)}
+                onSettings={openSettings}
                 onLogout={vm.logout}
             />
             <div className="app-content" hidden={settingsOpen}>
@@ -108,7 +126,7 @@ export default function App() {
                 {vm.page === 'home' && (
                     <HomeView
                         key={vm.user.id}
-                        configureAI={() => { setSettingsOpen(true); requestAnimationFrame(() => document.getElementById("personal-ai-heading")?.scrollIntoView?.()); }}
+                        configureAI={() => { openSettings(); requestAnimationFrame(() => document.getElementById("personal-ai-heading")?.scrollIntoView?.()); }}
                         user={vm.user}
                         conversations={vm.conversations}
                         characters={vm.characters}
@@ -163,7 +181,7 @@ export default function App() {
                         Para gravar, permita o microfone no navegador. Se preferir, use “Responder
                         por texto”.
                     </p>
-                    <PersonalAI key={vm.user.id} enabled={Boolean(vm.config?.personal_ai)} outcome={outcome} />
+                    <PersonalAI key={vm.user.id} enabled={Boolean(vm.config?.personal_ai)} />
                     <button
                         className="button secondary full"
                         onClick={async () => {
@@ -175,6 +193,14 @@ export default function App() {
                     </button>
                 </main>
             )}
+            {aiInvitation && !settingsOpen && !managing && <Modal title="Converse por mais tempo" onClose={dismissAiInvitation}>
+                <p>Conecte sua inteligência artificial para usar os recursos da sua conta e reduzir a dependência dos limites compartilhados do Marai.</p>
+                <p>Você pode configurar agora ou continuar conversando com os recursos disponíveis do aplicativo.</p>
+                <div className="modal-actions">
+                    <button className="button secondary" onClick={dismissAiInvitation}>Agora não</button>
+                    <button className="button primary" onClick={openSettings}>Configurar minhas IAs</button>
+                </div>
+            </Modal>}
             {managing && (
                 <Modal
                     title={deleting ? 'Excluir esta conversa?' : 'Sua conversa'}

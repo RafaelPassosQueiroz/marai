@@ -61,19 +61,19 @@ export const interests = [
     'Ciência',
 ];
 export const defaultCharacter: Character = {
-    name: 'Liam',
+    name: '',
     voice: 'male',
     appearance: {
         presentation: 'masculine',
-        skin: '#e8ad7b',
-        face: 'oval',
+        skin: '#bb815d',
+        face: 'angular',
         eyes: 'almond',
         eye_color: '#604630',
         brows: 'bold',
         nose: 'soft',
         mouth: 'smile',
-        hair: 'swept',
-        hair_color: '#54382c',
+        hair: 'short',
+        hair_color: '#282831',
         outfit: 'jacket',
         clothing_color: '#31556d',
         glasses: 'none',
@@ -92,5 +92,22 @@ export const defaultCharacter: Character = {
         style: 'balanced',
         biography: '',
         preferences: {},
+    },
+};
+
+export const defaultAppearances = {
+    male: defaultCharacter.appearance,
+    female: {
+        ...defaultCharacter.appearance,
+        presentation: 'feminine' as const,
+        skin: '#f1c8a6',
+        face: 'oval' as const,
+        eyes: 'round' as const,
+        eye_color: '#557b62',
+        brows: 'arched' as const,
+        hair: 'long' as const,
+        hair_color: '#a2673a',
+        outfit: 'sweater' as const,
+        clothing_color: '#b16f79',
     },
 };

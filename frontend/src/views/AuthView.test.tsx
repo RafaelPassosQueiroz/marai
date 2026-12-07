@@ -152,7 +152,7 @@ it('connects a personal key from the home invitation without persisting or displ
     vi.mocked(api.me).mockResolvedValue(verifiedUser);
     vi.mocked(api.config).mockResolvedValue({max_audio_seconds: 120, max_audio_bytes: 1000,
         ai_configured: true, personal_ai: true});
-    const status = { enabled: true, gemini: true, speechify: true, oauth: true, connected: [] as string[],
+    const status = { enabled: true, gemini: true, speechify: true, connected: [] as string[],
         selected: {chat: 'shared', transcription: 'shared'}, shared_chat: true, shared_transcription: true, shared_voice: false };
     vi.spyOn(api, 'aiStatus').mockImplementation(async () => status);
     const connected = vi.spyOn(api, 'aiConnect').mockImplementation(async () => {
@@ -166,7 +166,7 @@ it('connects a personal key from the home invitation without persisting or displ
     await fill('#ai-key-gemini', 'simulated-private-value');
     await act(async () => card.querySelector('form')!.dispatchEvent(new Event('submit', {bubbles:true, cancelable:true})));
     expect(connected).toHaveBeenCalledWith('gemini','simulated-private-value');
-    expect(card.querySelector('input')!.value).toBe('');
+    expect(card.querySelector('input')).toBeNull();
     expect(container.textContent).toContain('Gemini pessoal');
     expect(container.textContent).not.toContain('simulated-private-value');
     expect(JSON.stringify(localStorage)).not.toContain('simulated-private-value');
@@ -178,8 +178,7 @@ it('keeps the home AI notice visible after a previous dismissal and return from 
     vi.mocked(api.me).mockResolvedValue(verifiedUser);
     vi.mocked(api.config).mockResolvedValue({max_audio_seconds: 120, max_audio_bytes: 1000,
         ai_configured: true, personal_ai: true});
-    vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: true, speechify: true, oauth: true,
-        connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
+    vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: true, speechify: true, connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
     await render();
     expect(container.querySelector('.ai-invitation')?.textContent).not.toContain('Dispensar');
     await click('Configurar minha IA');
@@ -190,37 +189,12 @@ it('keeps the home AI notice visible after a previous dismissal and return from 
     localStorage.removeItem('marai:ai-hint:' + verifiedUser.id);
 });
 
-it('opens authorization in a new tab synchronously and refreshes status when returning', async () => {
-    vi.mocked(api.me).mockResolvedValue(verifiedUser);
-    vi.mocked(api.config).mockResolvedValue({max_audio_seconds: 120, max_audio_bytes: 1000,
-        ai_configured: true, personal_ai: true});
-    const status = vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: true, speechify: true,
-        oauth: true, connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
-    const tab = {opener: window, closed: false, document: {title: '', body: {textContent: ''}},
-        location: {replace: vi.fn()}, close: vi.fn()};
-    const open = vi.spyOn(window, 'open').mockReturnValue(tab as unknown as Window);
-    const start = vi.spyOn(api, 'aiStart').mockResolvedValue({url: 'https://openrouter.ai/auth?state=simulated'});
-    await render();
-    await click('Configurar minha IA');
-    await fill('#ai-key-gemini', 'simulated-draft');
-    await click('Conectar OpenRouter em outra aba');
-    expect(open).toHaveBeenCalledWith('about:blank', '_blank');
-    expect(open.mock.invocationCallOrder[0]).toBeLessThan(start.mock.invocationCallOrder[0]);
-    expect(tab.opener).toBeNull();
-    expect(tab.location.replace).toHaveBeenCalledWith('https://openrouter.ai/auth?state=simulated');
-    expect(container.querySelector<HTMLInputElement>('#ai-key-gemini')?.value).toBe('simulated-draft');
-    expect(container.querySelector('a[href="https://aistudio.google.com/apikey"]')?.getAttribute('target')).toBe('_blank');
-    const count = status.mock.calls.length;
-    await act(async () => window.dispatchEvent(new Event('focus')));
-    expect(status.mock.calls.length).toBeGreaterThan(count);
-});
 
 it('expands every provider independently and keeps key fields editable when connection is unavailable', async () => {
     vi.mocked(api.me).mockResolvedValue(verifiedUser);
     vi.mocked(api.config).mockResolvedValue({max_audio_seconds: 120, max_audio_bytes: 1000,
         ai_configured: true, personal_ai: true});
-    vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: false, speechify: false, oauth: false,
-        connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
+    vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: false, speechify: false, connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
     const connect = vi.spyOn(api, 'aiConnect').mockResolvedValue({ok: true});
     await render();
     await click('Configurar minha IA');
@@ -260,12 +234,11 @@ it('offers email authentication without Google sign-in or configuration controls
     expect(container.textContent).not.toContain('Google');
 });
 
-it.each(['gemini', 'groq', 'speechify'])('allows validating %s after paste and keeps the key on rejection', async provider => {
+it.each(['gemini', 'groq', 'speechify', 'openrouter'])('allows validating %s after paste and keeps the key on rejection', async provider => {
     vi.mocked(api.me).mockResolvedValue(verifiedUser);
     vi.mocked(api.config).mockResolvedValue({max_audio_seconds: 120, max_audio_bytes: 1000,
         ai_configured: true, personal_ai: true});
-    vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: false, speechify: false, oauth: false,
-        connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
+    vi.spyOn(api, 'aiStatus').mockResolvedValue({enabled: true, gemini: false, speechify: false, connected: [], shared_chat: true, shared_transcription: true, shared_voice: true});
     const connect = vi.spyOn(api, 'aiConnect').mockRejectedValue(new ApiError('A chave é inválida.', 422));
     await render();
     await click('Configurar minha IA');
@@ -281,4 +254,47 @@ it.each(['gemini', 'groq', 'speechify'])('allows validating %s after paste and k
     expect(container.querySelector('.ai-feedback')?.textContent).toBe('A chave é inválida.');
     expect(input.value).toBe('simulated-pasted-key');
     expect(submit.disabled).toBe(false);
+});
+
+it.each(['gemini','groq','openrouter','speechify'])('shows connected %s controls and requires confirmation before disconnecting', async provider => {
+    vi.mocked(api.me).mockResolvedValue(verifiedUser);
+    vi.mocked(api.config).mockResolvedValue({max_audio_seconds:120,max_audio_bytes:1000,ai_configured:true,personal_ai:true});
+    const status = {enabled:true,gemini:true,speechify:true,connected:[provider],
+        shared_chat:true,shared_transcription:true,shared_voice:true};
+    vi.spyOn(api,'aiStatus').mockImplementation(async()=>status);
+    const check = vi.spyOn(api,'aiCheck').mockResolvedValue({ok:true});
+    const remove = vi.spyOn(api,'aiRemove').mockImplementation(async()=>{status.connected=[];return {ok:true};});
+    await render();
+    expect(container.querySelector('[role=dialog]')).toBeNull();
+    await act(async()=>container.querySelector<HTMLButtonElement>('[aria-label="Minha conta e configurações"]')!.click());
+    const card = container.querySelector('#ai-heading-'+provider)!.closest<HTMLDetailsElement>('.ai-provider-card')!;
+    await act(async()=>card.querySelector('summary')!.click());
+    expect(card.querySelector('input,form,.ai-tutorial,.ai-external-link')).toBeNull();
+    const verify = card.querySelector<HTMLButtonElement>('.button.primary')!;
+    expect(verify.textContent).toContain('Verificar conexão com');
+    await act(async()=>verify.click());
+    expect(check).toHaveBeenCalledWith(provider);
+    const disconnect = card.querySelector<HTMLButtonElement>('.button.secondary')!;
+    await act(async()=>disconnect.click());
+    expect(remove).not.toHaveBeenCalled();
+    await click('Cancelar');
+    expect(remove).not.toHaveBeenCalled();
+    await act(async()=>disconnect.click());
+    await click('Confirmar desconexão');
+    expect(remove).toHaveBeenCalledWith(provider);
+    expect(card.querySelector('input')).not.toBeNull();
+    expect(card.querySelector('.button.primary')?.textContent).toContain('Validar e conectar');
+});
+
+it.each(['Agora não','Configurar minhas IAs'])('offers an optional entry invitation with action %s', async action => {
+    vi.mocked(api.me).mockResolvedValue(verifiedUser);
+    vi.mocked(api.config).mockResolvedValue({max_audio_seconds:120,max_audio_bytes:1000,ai_configured:true,personal_ai:true});
+    vi.spyOn(api,'aiStatus').mockResolvedValue({enabled:true,gemini:true,speechify:true,connected:[],
+        shared_chat:true,shared_transcription:true,shared_voice:true});
+    await render();
+    expect(container.querySelector('[role=dialog]')?.textContent).toContain('Converse por mais tempo');
+    await click(action);
+    expect(container.querySelector('[role=dialog]')).toBeNull();
+    if(action==='Configurar minhas IAs') expect(container.querySelector('.settings-page')).not.toBeNull();
+    else expect(container.querySelector('.ai-invitation')).not.toBeNull();
 });

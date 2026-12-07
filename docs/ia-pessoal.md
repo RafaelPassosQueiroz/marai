@@ -6,7 +6,7 @@ Em **Seu espaço → Minha Inteligência Artificial**, cada pessoa pode conectar
 
 As chaves digitadas chegam ao backend somente durante a conexão ou substituição. A validação consulta metadados autenticados. Ela confirma disponibilidade anunciada de modelos e vozes. Uma geração posterior ainda pode encontrar uma política do projeto, cota ou indisponibilidade diferente. O backend armazena ciphertext AES-256-GCM com nonce aleatório de 96 bits e autentica a versão da chave, o usuário e o provedor. A desconexão remove o registro ativo. Backups do PostgreSQL seguem a retenção da instituição. A revogação no provedor também invalida eventuais cópias anteriores.
 
-OpenRouter usa redirecionamento HTTPS, PKCE S256 e state associado à sessão. A autorização pendente expira em dez minutos e o callback consome o state antes da troca do código. O usuário pode revogar a chave em sua conta OpenRouter. A API de exclusão requer uma chave administrativa, que o Marai não solicita. A requisição de inferência usa exclusivamente `openrouter/free`, preço máximo zero para entrada e saída e `data_collection=deny`. Modelos específicos `:free` variam em idiomas, suporte a JSON e disponibilidade. O roteador gratuito seleciona um modelo compatível com os parâmetros. Sua qualidade nos sete idiomas precisa ser avaliada com conversas autorizadas. [PKCE oficial](https://openrouter.ai/docs/guides/overview/auth/oauth) · [Revogação](https://openrouter.ai/docs/api/api-reference/api-keys/delete-keys) · [Modelos gratuitos](https://openrouter.ai/collections/free-models/)
+OpenRouter pessoal usa uma chave criada manualmente em https://openrouter.ai/settings/keys. O usuário abre a página em outra aba, cria uma chave chamada Marai, copia e cola no campo protegido e seleciona Validar e conectar. O backend valida a chave com GET /api/v1/key e a armazena com a mesma criptografia dos demais provedores. A requisição de inferência usa exclusivamente `openrouter/free`, preço máximo zero para entrada e saída e `data_collection=deny`. A revogação no provedor é feita pelo proprietário no painel de chaves. [Chaves OpenRouter](https://learn.openrouter.ai/courses/first-request/create-an-api-key)
 
 ## Conta institucional e cotas
 
@@ -37,7 +37,6 @@ Para criar o primeiro valor de `AI_KEYRING` no Windows, a partir da raiz, o coma
 | Variável | Configuração inicial |
 | --- | --- |
 | `AI_KEY_VERSION` | `v1` |
-| `AI_PUBLIC_ORIGIN` | A origem HTTPS real exibida pelo dashboard para a aplicação, sem caminho, query ou fragmento. O callback é essa origem seguida de `/api/my-ai/openrouter/callback`. |
 | `SHARED_GEMINI_ENABLED` | `false` até verificar elegibilidade, privacidade e acesso da conta compartilhada da instituição. Habilite com `true` após essa verificação. |
 | `SHARED_SPEECHIFY_ENABLED` | `false` até confirmar os direitos de uso da conta institucional e o bloqueio de cobranças. |
 | `TTS_PROVIDER` | `speechify` |
@@ -58,7 +57,7 @@ Exemplo conservador somente para a rota OpenRouter compartilhada de uma conta co
 {"groups":{},"limits":{"openrouter/unmapped/openrouter/free":{"rpm":20,"rpd":50,"concurrent":4,"per_user_concurrent":1}}}
 ```
 
-Para usar OpenRouter pessoal, basta a origem HTTPS e o cofre de chaves. O usuário entra pelo navegador, autoriza o Marai e retorna à mesma origem. Configure uma chave de inferência no Secret apenas se quiser oferecer também a rota compartilhada. **Não habilite recarga automática.**
+Para usar OpenRouter pessoal, configure o cofre de chaves do Marai. Cada usuário cria e valida sua própria chave na seção de configurações. O Secret OPENROUTER_API_KEY continua sendo opcional para a conta compartilhada. O fluxo de autorização automática anterior foi substituído pela conexão manual. **Não habilite recarga automática.**
 
 ## Testes, migration e publicação pelo responsável
 
@@ -203,3 +202,10 @@ As configurações GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_REDIRECT_URI e
 ### Validação das chaves pessoais
 
 A conexão de chaves pessoais Gemini, Groq e Speechify fica disponível ao preencher o campo protegido. O backend verifica a credencial no provedor, cifra o valor antes de salvar e revalida a sessão. Falhas de validação mantêm a chave somente no campo em memória para correção ou nova tentativa. As antigas variáveis PERSONAL_GEMINI_ENABLED e PERSONAL_SPEECHIFY_ENABLED foram removidas. As verificações de conta compartilhada continuam usando suas configurações próprias.
+
+
+## Atualizações do editor e das conexões
+
+A personalização aleatória altera aparência e personalidade e preserva nome, voz, idioma, nível e cenário escolhidos. Novos personagens começam com nome vazio e exigem uma seleção explícita de voz para sair da seção de gênero e voz. Os padrões feminino e masculino são aplicados somente nessa configuração inicial. Depois de avançar, mudanças de voz preservam os traços personalizados.
+
+Provedores conectados exibem verificação em verde e desconexão em branco, com confirmação. O formulário de chave reaparece depois da desconexão. Além do aviso fixo, uma sugestão opcional aparece ao entrar com uma conta sem IA pessoal conectada, quando a funcionalidade está disponível. Ela pode ser fechada para continuar usando o Marai.

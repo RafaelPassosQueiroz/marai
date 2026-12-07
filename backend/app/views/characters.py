@@ -100,6 +100,7 @@ async def surprise(
     language = data.language if data else "en"
     data, _ = await providers.json(
         "Generate a coherent FICTIONAL platonic friend for adult language learners. No flirting/sexual content. "
+        f"Character voice/gender: {data.voice if data and data.voice else 'unspecified'}. "
         'Return {"name":str,"persona":{"traits":[up to 3 canonical trait IDs],'
         '"profession":str,"age":integer 16-35,"origin":str,"interests":[Portuguese interests],'
         '"style":"balanced" or "talkative" or "listener","biography":str,"preferences":{str:str}}}. '
