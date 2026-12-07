@@ -3,6 +3,7 @@ import type { Appearance, Character, Language, Level, Persona, Scene } from '../
 import { defaultAppearances, defaultCharacter } from '../models/catalog';
 import { hairstyles, withVoicePresentation } from '../models/avatarOptions';
 import type { AppearanceCategory } from '../models/avatarOptions';
+import { createPersonaRandomizer } from '../models/personaOptions';
 import { api } from '../services/api';
 
 export function useEditorViewModel(
@@ -26,6 +27,7 @@ export function useEditorViewModel(
 
     const [voiceSelected, setVoiceSelected] = useState(Boolean(initial));
     const identityCompleted = useRef(Boolean(initial));
+    const personaRandomizer = useRef<ReturnType<typeof createPersonaRandomizer> | null>(null);
 
     function identityValid() {
         if (!character.name.trim() || !voiceSelected) {
@@ -94,18 +96,16 @@ export function useEditorViewModel(
             },
         }));
     }
-    async function surprise() {
-        setBusy(true);
+    function randomPersona() {
+        personaRandomizer.current ??= createPersonaRandomizer();
+        const generated = personaRandomizer.current(language);
+        setSaved(false);
         setError('');
-        try {
-            const generated = await api.surprise(language, voiceSelected ? character.voice : undefined);
-            setCharacter(c => ({ ...c, name: c.name.trim() ? c.name : generated.name, persona: generated.persona }));
-            randomAppearance();
-        } catch (error) {
-            setError((error as Error).message);
-        } finally {
-            setBusy(false);
-        }
+        setCharacter(c => ({ ...c, persona: generated }));
+    }
+    function randomizeCurrentStep() {
+        if (step === 1) randomAppearance();
+        if (step === 2) randomPersona();
     }
     async function save(start = false) {
         if (!identityValid()) return;
@@ -160,7 +160,7 @@ export function useEditorViewModel(
         persona,
         toggle,
         randomAppearance,
-        surprise,
+        randomizeCurrentStep,
         save,
     };
 }

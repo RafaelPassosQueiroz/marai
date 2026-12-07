@@ -3,8 +3,9 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { useEditorViewModel } from './useEditorViewModel';
-import { defaultAppearances, defaultCharacter } from '../models/catalog';
+import { defaultAppearances } from '../models/catalog';
 import { api } from '../services/api';
+import { personaOptions } from '../models/personaOptions';
 
 it('requires name and an explicit voice, applies initial presets and preserves customized appearance on return', async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -14,6 +15,7 @@ it('requires name and an explicit voice, applies initial presets and preserves c
     try {
         await act(async () => root.render(<Harness />));
         expect(vm.character.name).toBe('');
+        expect(vm.character.appearance).toMatchObject({ face: 'oval', hair: 'coils' });
         expect(vm.voiceSelected).toBe(false);
         await act(async () => vm.setStep(2));
         expect(vm.step).toBe(1);
@@ -36,15 +38,13 @@ it('requires name and an explicit voice, applies initial presets and preserves c
     } finally { await act(async () => root.unmount()); }
 });
 
-it('randomizes appearance and personality while preserving identity and all conversation selections', async () => {
+it('randomizes only the current step locally while preserving identity and conversation selections', async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const root = createRoot(document.createElement('div'));
     let vm!: ReturnType<typeof useEditorViewModel>;
     function Harness() { vm = useEditorViewModel(null, async () => {}, async () => {}); return null; }
     const random = vi.spyOn(Math, 'random').mockReturnValue(.99);
-    const generate = vi.spyOn(api, 'surprise').mockResolvedValue({
-        name:'Generated name', persona:{...defaultCharacter.persona, biography:'Une nouvelle histoire', profession:'Artiste'},
-    });
+    const generate = vi.spyOn(api, 'surprise');
     try {
         await act(async () => root.render(<Harness />));
         await act(async () => {
@@ -52,14 +52,30 @@ it('randomizes appearance and personality while preserving identity and all conv
             vm.selectVoice('female');
             vm.setLanguage('fr'); vm.setLevel('C2'); vm.setScene('venice');
         });
-        const before = {...vm.character.appearance};
-        await act(async () => vm.surprise());
-        expect(generate).toHaveBeenCalledWith('fr','female');
+        const before = structuredClone(vm.character);
+        await act(async () => vm.setStep(1));
+        await act(async () => vm.randomizeCurrentStep());
+        expect(vm.character.appearance).not.toEqual(before.appearance);
+        expect(vm.character.persona).toEqual(before.persona);
+        const appearance = structuredClone(vm.character.appearance);
+        await act(async () => vm.setStep(2));
+        await act(async () => vm.randomizeCurrentStep());
+        expect(generate).not.toHaveBeenCalled();
         expect(vm.character.name).toBe('Maya');
         expect(vm.character.voice).toBe('female');
-        expect(vm.character.persona.profession).toBe('Artiste');
-        expect(vm.character.appearance).not.toEqual(before);
+        expect(personaOptions('fr').profession).toContain(vm.character.persona.profession);
+        expect(personaOptions('fr').biography).toContain(vm.character.persona.biography);
+        expect(vm.character.persona.description_language).toBe('fr');
+        expect(vm.character.appearance).toEqual(appearance);
+        expect(vm.character.persona.traits).toHaveLength(3);
+        expect(vm.character.persona.interests.length).toBeGreaterThanOrEqual(3);
+        expect(vm.busy).toBe(false);
         expect([vm.language,vm.level,vm.scene]).toEqual(['fr','C2','venice']);
+        const persona = structuredClone(vm.character.persona);
+        await act(async () => vm.setStep(0));
+        await act(async () => vm.randomizeCurrentStep());
+        expect(vm.character.persona).toEqual(persona);
+        expect(vm.character.appearance).toEqual(appearance);
     } finally { await act(async () => root.unmount()); random.mockRestore(); generate.mockRestore(); }
 });
 
