@@ -17,7 +17,6 @@ class Settings(BaseSettings):
     gemini_api_key: str = ""
     ai_keyring: str = ""
     ai_key_version: str = "v1"
-    ai_public_origin: str = ""
     shared_gemini_enabled: bool = False
     shared_speechify_enabled: bool = False
     openrouter_api_key: str = ""

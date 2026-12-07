@@ -1,13 +1,11 @@
 """Provider calls are simulated. The optional PostgreSQL fixture uses only a fresh loopback database."""
 import asyncio
-import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
 from threading import Barrier
-from urllib.parse import parse_qs, urlsplit
 
 from cryptography.exceptions import InvalidTag
 from fastapi import HTTPException
@@ -29,7 +27,6 @@ from conftest import register
 @pytest.fixture(autouse=True)
 def keys(monkeypatch):
     monkeypatch.setattr(settings, "ai_keyring", json.dumps({"v1": os.urandom(32).hex()}))
-    monkeypatch.setattr(settings, "ai_public_origin", "https://marai.example")
 
 
 @contextmanager
@@ -75,7 +72,7 @@ def test_management_isolation_and_replace(client, monkeypatch):
     assert client.get("/api/my-ai").json()["connected"] == []
 
 
-@pytest.mark.parametrize("provider", ["gemini", "groq", "speechify"])
+@pytest.mark.parametrize("provider", ["gemini", "groq", "speechify", "openrouter"])
 def test_personal_credentials_connect_validate_and_become_usable(client, monkeypatch, provider):
     calls = []
 
@@ -111,37 +108,10 @@ def test_rejected_replacement_keeps_previous_personal_credential(client, monkeyp
         assert resources.unseal(row.user_id, row.provider, row.version, row.sealed) == "simulated-original-key"
 
 
-def test_pkce_is_bound_to_live_session_and_one_use(client, monkeypatch):
-    register(client)
-    cookies = dict(client.cookies)
-    start = client.post("/api/my-ai/openrouter/start")
-    assert start.is_success
-    params = parse_qs(urlsplit(start.json()["url"]).query)
-    assert params["callback_url"] == ["https://marai.example/api/my-ai/openrouter/callback"]
-    path = "/api/my-ai/openrouter/callback"
-    arguments = {"state": params["state"][0], "code": "simulated"}
-    exchanges = []
-    async def exchange(self, url, *, json):
-        assert url == "https://openrouter.ai/api/v1/auth/keys"
-        assert base64.urlsafe_b64encode(sha256(json["code_verifier"].encode()).digest()).decode().rstrip("=") == params["code_challenge"][0]
-        exchanges.append(1)
-        return httpx.Response(200, json={"key":"simulated-issued"}, request=httpx.Request("POST", url))
-    async def metadata(self, url, **kwargs):
-        assert url == "https://openrouter.ai/api/v1/key"
-        return httpx.Response(200, json={"data":{"is_free_tier":True}})
-    monkeypatch.setattr(httpx.AsyncClient, "get", metadata)
-    monkeypatch.setattr(httpx.AsyncClient, "post", exchange)
-    def callback():
-        return client.get(path, params=arguments, follow_redirects=False).headers["location"]
-    client.cookies.clear()
-    register(client, "other@example.com")
-    assert callback().endswith("expired")
-    client.cookies.clear()
-    client.cookies.update(cookies)
-    assert callback().endswith("connected")
-    assert callback().endswith("expired")
-    assert exchanges == [1]
-    assert client.get("/api/my-ai").json()["connected"] == ["openrouter"]
+def test_automatic_openrouter_authorization_is_removed(client):
+    assert client.post("/api/my-ai/openrouter/start").status_code in (404, 405)
+    assert client.get("/api/my-ai/openrouter/callback", follow_redirects=False).status_code == 404
+    assert "/api/my-ai/openrouter/start" not in client.get("/openapi.json").json()["paths"]
 
 
 @pytest.mark.parametrize("status,phrase", [(401,"revogada"),(403,"permissão"),(429,"cota"),(503,"indisponível")])

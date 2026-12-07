@@ -164,6 +164,7 @@ class CharacterInput(BaseModel):
 
 class SurpriseInput(BaseModel):
     language: Language = "en"
+    voice: Literal["male", "female"] | None = None
 
 
 class ConversationInput(BaseModel):
