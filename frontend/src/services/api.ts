@@ -177,4 +177,8 @@ export const api = {
     speech: (conversation: string, message: string, revision?: number, options?: RequestOptions) =>
         request<Speech | SpeechStream>(`/conversations/${conversation}/messages/${message}/speech${revision === undefined ? '' : `?revision=${revision}`}`,
             'POST', undefined, { stream: true, timeout: 75_000, ...options }),
+    authorizeBrowserSpeech: (conversation: string, message: string, revision: number, options?: RequestOptions) =>
+        request<{ text: string; language: Language; level: Level; revision: number }>(
+            `/conversations/${conversation}/messages/${message}/speech?browser=true&revision=${revision}`,
+            'POST', undefined, options),
 };

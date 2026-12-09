@@ -4,6 +4,7 @@ import { api, ApiError } from '../services/api';
 import { revealedText, speechAlignment, speechCues } from '../services/reveal';
 import { decodedAudio, MAX_REPLAY_BYTES, progressiveSpeech, speechEvents } from '../services/speechStream';
 import { useAudioRecorder } from './useAudioRecorder';
+import { prepareBrowserSpeech, type BrowserSpeech } from '../services/browserSpeech';
 
 type Pending = {
     action: 'message' | 'start' | 'regenerate' | 'topic';
@@ -69,6 +70,8 @@ export function useConversationViewModel(
     } | null>(null);
     const [retryKind, setRetryKind] = useState<'turn' | 'voice' | 'upload' | null>(null);
     const audio = useRef<HTMLAudioElement | null>(null);
+    const browserAudio = useRef<{ key: string; player: BrowserSpeech } | null>(null);
+    const browserApprovals = useRef(new Set<string>());
     const audioUrl = useRef('');
     const delivery = useRef<AbortController | null>(null);
     const lifetime = useRef(new AbortController());
@@ -122,6 +125,9 @@ export function useConversationViewModel(
     const stopAudio = useCallback(() => {
         delivery.current?.abort();
         delivery.current = null;
+        const native = browserAudio.current;
+        browserAudio.current = null;
+        native?.player.cancel();
         detachPlayer();
     }, [detachPlayer]);
 
@@ -130,11 +136,13 @@ export function useConversationViewModel(
         const controller = new AbortController();
         lifetime.current = controller;
         const cache = replay.current;
+        const approvals = browserApprovals.current;
         return () => {
             alive.current = false;
             controller.abort();
             stopAudio();
             cache.clear();
+            approvals.clear();
         };
     }, [stopAudio]);
 
@@ -177,7 +185,7 @@ export function useConversationViewModel(
     }, []);
 
     useEffect(() => {
-        if (state !== 'playing') return;
+        if (state !== 'playing' || browserAudio.current) return;
         let lastUpdate = Number.NEGATIVE_INFINITY;
         const update = (time: number) => {
             if (time - lastUpdate >= 32) {
@@ -191,7 +199,13 @@ export function useConversationViewModel(
     }, [state, syncPlayback]);
 
     function pauseAudio() {
-        if (!audio.current || busyRef.current || recording.hasDraft()) return;
+        if (busyRef.current || recording.hasDraft()) return;
+        if (browserAudio.current) {
+            setState('paused');
+            browserAudio.current.player.pause();
+            return;
+        }
+        if (!audio.current) return;
         audio.current.pause();
         syncPlayback();
         setState('paused');
@@ -235,6 +249,12 @@ export function useConversationViewModel(
     }
 
     async function continueAudio() {
+        if (browserAudio.current && !busyRef.current && !recording.hasDraft()) {
+            setError('');
+            setState(browserAudio.current.player.started ? 'playing' : 'voicing');
+            browserAudio.current.player.resume();
+            return;
+        }
         const player = audio.current;
         if (!player || busyRef.current || recording.hasDraft()) return;
         await startPlayback(player);
@@ -244,6 +264,15 @@ export function useConversationViewModel(
         const player = audio.current;
         const speech = activeSpeech.current;
         if (busyRef.current || recording.hasDraft()) return;
+        if (browserAudio.current && state !== 'error') {
+            setRevealed('');
+            setProgress(0);
+            setError('');
+            setState('voicing');
+            busyRef.current = true;
+            browserAudio.current.player.restart();
+            return;
+        }
         if (!player || !speech || state === 'error') {
             if (state === 'error') stopAudio();
             await play();
@@ -370,11 +399,11 @@ export function useConversationViewModel(
         }
     }
 
-    async function play(message = lastMessage, newReply = false, deadline = performance.now() + 75_000, interaction?: string) {
+    async function play(message = lastMessage, newReply = false, deadline = performance.now() + 75_000, interaction?: string, skipBrowser = false) {
         if (!message || busyRef.current || recording.hasDraft()) return;
         const key = JSON.stringify([message.id, message.revision, message.content,
             conversation.language, conversation.snapshot.voice, conversation.level, conversation.voice_version]);
-        if (audio.current && activeSpeech.current?.key === key && state !== 'error') {
+        if ((audio.current && activeSpeech.current?.key === key || browserAudio.current?.key === key) && state !== 'error') {
             await restartAudio();
             return;
         }
@@ -391,6 +420,67 @@ export function useConversationViewModel(
         setRevealed('');
         setProgress(0);
         try {
+            const native = skipBrowser ? null : await prepareBrowserSpeech(conversation.language, controller.signal);
+            if (!alive.current || delivery.current !== controller) return;
+            if (native) {
+                if (!browserApprovals.current.has(key)) {
+                    const approved = await requestWithRecovery(remaining => api.authorizeBrowserSpeech(
+                        conversation.id, message.id, message.revision,
+                        { timeout: Math.min(remaining, 65_000), signal: controller.signal, interaction },
+                    ), deadline, controller.signal);
+                    if (!alive.current || delivery.current !== controller) return;
+                    if (approved.text !== message.content || approved.revision !== message.revision ||
+                            approved.language !== conversation.language || approved.level !== conversation.level) {
+                        throw new ApiError('A resposta mudou. Recarregue a conversa para ouvi-la.', 409);
+                    }
+                    const approvals = browserApprovals.current;
+                    approvals.add(key);
+                    while (approvals.size > 3) approvals.delete(approvals.values().next().value!);
+                }
+                let player: BrowserSpeech;
+                let started = false;
+                const active = () => alive.current && delivery.current === controller && browserAudio.current?.player === player;
+                player = native(message.content, conversation.level, {
+                    start: () => {
+                        if (!active()) return;
+                        if (!started && newReply) playbackMark('marai:speech-playing');
+                        started = true;
+                        busyRef.current = false;
+                        setError('');
+                        setState('playing');
+                    },
+                    progress: end => {
+                        if (!active()) return;
+                        setRevealed(message.content.slice(0, end));
+                        setProgress(end / message.content.length);
+                    },
+                    end: () => {
+                        if (!active()) return;
+                        busyRef.current = false;
+                        setRevealed(message.content);
+                        setProgress(1);
+                        setPendingReplyId(null);
+                        setState('idle');
+                    },
+                    error: (code, spoken) => {
+                        if (!active()) return;
+                        busyRef.current = false;
+                        if (code === 'not-allowed' && !spoken) {
+                            setState('paused');
+                            setError('Clique em Continuar para iniciar a reprodução do áudio.');
+                        } else if (!spoken) {
+                            browserAudio.current = null;
+                            player.cancel();
+                            void play(message, newReply, deadline, interaction, true);
+                        } else {
+                            failSpeech(message.content, 'A leitura foi interrompida. Tente ouvir novamente.');
+                        }
+                    },
+                });
+                browserAudio.current = { key, player };
+                player.start();
+                return;
+            }
             const cached = replay.current.get(key);
             if (cached) {
                 await playBlob(cached, message, key, newReply);
@@ -559,9 +649,9 @@ export function useConversationViewModel(
     }
 
     async function toggleAudio() {
-        if (state === 'playing' && audio.current) pauseAudio();
-        else if (state === 'paused' && audio.current) await continueAudio();
-        else if (audio.current && activeSpeech.current) await restartAudio();
+        if (state === 'playing' && (audio.current || browserAudio.current)) pauseAudio();
+        else if (state === 'paused' && (audio.current || browserAudio.current)) await continueAudio();
+        else if (audio.current && activeSpeech.current || browserAudio.current) await restartAudio();
         else await play();
     }
     async function retry() {

@@ -118,6 +118,7 @@ async def speech(
     user: User = Depends(ai_user),
     db: DBSession = Depends(get_db),
     revision: int | None = Query(None, ge=0),
+    browser: bool = False,
 ):
     owner = user.id
     row = db.execute(select(
@@ -153,6 +154,10 @@ async def speech(
                 raise HTTPException(409, "A resposta mudou. Recarregue a conversa para ouvi-la.")
             if blocked:
                 raise HTTPException(422, REFUSALS[language])
+    if browser:
+        # Authorize native playback through the same ownership, revision and
+        # standalone safety checks. No external synthesis or capacity is used.
+        return {"text": content, "language": language, "level": level, "revision": stored_revision}
     key = (owner, message_id, stored_revision)
     if key in active_synthesis:
         raise HTTPException(409, "O áudio desta resposta já está sendo preparado.", headers={"Retry-After": "2"})
