@@ -4,6 +4,7 @@ import {
     Clock3,
     Copy,
     Globe2,
+    Instagram,
     MessageCircle,
     PiggyBank,
     Plus,
@@ -17,6 +18,29 @@ import { Avatar } from '../components/Avatar';
 import { Modal } from '../components/Modal';
 
 const PIX_KEY = 'rafaelpassosdequeiroz@gmail.com';
+const INSTAGRAM_URL = 'https://www.instagram.com/rafael.queirozxz/';
+
+function SuggestionsModal({ onClose }: { onClose: () => void }) {
+    return (
+        <Modal title="Sua ideia faz a diferença" onClose={onClose}>
+            <p>
+                Tem uma sugestão de melhoria para o Marai? Quero ouvir você!
+                Compartilhe sua ideia comigo pelo Instagram e ajude a deixar esse cantinho
+                cada vez melhor.
+            </p>
+            <div className="suggestions-contact">
+                <span className="home-community-icon" aria-hidden="true"><Instagram size={25} /></span>
+                <div><strong>@rafael.queirozxz</strong><span>Vamos construir o Marai juntos.</span></div>
+            </div>
+            <div>
+                <a className="button primary full" href={INSTAGRAM_URL} target="_blank" rel="noopener noreferrer">
+                    Enviar sugestão no Instagram <ArrowUpRight size={17} aria-hidden="true" />
+                </a>
+                <p className="suggestions-link-note">O Instagram será aberto em outra aba.</p>
+            </div>
+        </Modal>
+    );
+}
 
 function ContributionModal({ onClose }: { onClose: () => void }) {
     const [feedback, setFeedback] = useState('');
@@ -65,7 +89,7 @@ export function HomeView({
     onNew: (character?: Character) => void;
     onOpen: (id: string) => void;
 }) {
-    const [contributionOpen, setContributionOpen] = useState(false);
+    const [homeDialog, setHomeDialog] = useState<'suggestions' | 'contribution' | null>(null);
     const latest = conversations[0];
     return (
         <main className="home-page">
@@ -86,7 +110,7 @@ export function HomeView({
                         className="icon-button contribution-trigger"
                         aria-label="Cofrinho"
                         aria-haspopup="dialog"
-                        onClick={() => setContributionOpen(true)}
+                        onClick={() => setHomeDialog('contribution')}
                     >
                         <PiggyBank size={32} strokeWidth={1.8} aria-hidden="true" />
                         <span className="contribution-tooltip" aria-hidden="true">Cofrinho</span>
@@ -198,13 +222,38 @@ export function HomeView({
                     ))}
                 </div>
             </section>
+            <section className="home-community" aria-label="Ideias e apoio ao Marai">
+                <article className="home-community-card">
+                    <span className="home-community-icon" aria-hidden="true"><Instagram size={25} strokeWidth={1.8} /></span>
+                    <div className="home-community-copy">
+                        <h2>Sugestões de melhorias</h2>
+                        <p>Sua ideia pode tornar o Marai ainda melhor. Vamos conversar sobre ela?</p>
+                    </div>
+                    <button type="button" className="button secondary" aria-haspopup="dialog"
+                        onClick={() => setHomeDialog('suggestions')}>
+                        Enviar uma sugestão <ArrowRight size={16} aria-hidden="true" />
+                    </button>
+                </article>
+                <article className="home-community-card home-community-support">
+                    <span className="home-community-icon" aria-hidden="true"><PiggyBank size={29} strokeWidth={1.8} /></span>
+                    <div className="home-community-copy">
+                        <h2>Cofrinho do Marai</h2>
+                        <p>Um carinho pelo projeto. Sua contribuição é voluntária e sempre bem-vinda.</p>
+                    </div>
+                    <button type="button" className="button home-support-button" aria-haspopup="dialog"
+                        onClick={() => setHomeDialog('contribution')}>
+                        Apoiar o Marai <ArrowRight size={16} aria-hidden="true" />
+                    </button>
+                </article>
+            </section>
             <footer className="page-footer">
                 <span>Feito para conversar, sem medo de errar.</span>
                 <span>
                     marai <span className="green">✳</span>
                 </span>
             </footer>
-            {contributionOpen && <ContributionModal onClose={() => setContributionOpen(false)} />}
+            {homeDialog === 'suggestions' && <SuggestionsModal onClose={() => setHomeDialog(null)} />}
+            {homeDialog === 'contribution' && <ContributionModal onClose={() => setHomeDialog(null)} />}
         </main>
     );
 }
