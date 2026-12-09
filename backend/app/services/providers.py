@@ -106,8 +106,8 @@ class Providers:
             if name == "openrouter":
                 url = "https://openrouter.ai/api/v1/chat/completions"
                 body["provider"] = {"max_price": {"prompt": 0, "completion": 0}, "data_collection": "deny"}
-            if model in ("openai/gpt-oss-120b", "openai/gpt-oss-20b"):
-                body.update(reasoning_effort="low", reasoning_format="hidden")
+            if name == "groq" and model in ("openai/gpt-oss-120b", "openai/gpt-oss-20b"):
+                body.update(reasoning_effort="low", include_reasoning=False)
             if json_mode:
                 body["response_format"] = {"type": "json_object"}
 
@@ -199,7 +199,11 @@ class Providers:
                 status = failure.status if isinstance(failure, ProviderError) else 503
                 delay = failure.delay if isinstance(failure, ProviderError) else 0
                 count(f"failures.{purpose}.{name}.{status}")
-                if status in (400, 403, 451):
+                if status == 400:
+                    # A malformed provider request is not a content moderation
+                    # decision. Fail closed without retrying it through another API.
+                    raise HTTPException(503, "Não foi possível processar a solicitação com a configuração atual da IA.") from None
+                if status in (403, 451):
                     raise HTTPException(403, "O serviço recusou esta solicitação.") from None
                 if individual and isinstance(failure, (TimeoutError, httpx.ReadTimeout, httpx.ReadError)):
                     raise HTTPException(503, "A resposta foi interrompida. Tente novamente.") from None
