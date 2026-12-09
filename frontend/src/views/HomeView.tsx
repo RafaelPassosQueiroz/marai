@@ -223,28 +223,18 @@ export function HomeView({
                 </div>
             </section>
             <section className="home-community" aria-label="Ideias e apoio ao Marai">
-                <article className="home-community-card">
+                <button type="button" className="home-community-card" aria-haspopup="dialog"
+                    onClick={() => setHomeDialog('suggestions')}>
                     <span className="home-community-icon" aria-hidden="true"><Instagram size={25} strokeWidth={1.8} /></span>
-                    <div className="home-community-copy">
-                        <h2>Sugestões de melhorias</h2>
-                        <p>Sua ideia pode tornar o Marai ainda melhor. Vamos conversar sobre ela?</p>
-                    </div>
-                    <button type="button" className="button secondary" aria-haspopup="dialog"
-                        onClick={() => setHomeDialog('suggestions')}>
-                        Enviar uma sugestão <ArrowRight size={16} aria-hidden="true" />
-                    </button>
-                </article>
-                <article className="home-community-card home-community-support">
+                    <span className="home-community-copy">Sugestões de melhorias</span>
+                    <ArrowRight size={16} aria-hidden="true" />
+                </button>
+                <button type="button" className="home-community-card home-community-support" aria-haspopup="dialog"
+                    onClick={() => setHomeDialog('contribution')}>
                     <span className="home-community-icon" aria-hidden="true"><PiggyBank size={29} strokeWidth={1.8} /></span>
-                    <div className="home-community-copy">
-                        <h2>Cofrinho do Marai</h2>
-                        <p>Um carinho pelo projeto. Sua contribuição é voluntária e sempre bem-vinda.</p>
-                    </div>
-                    <button type="button" className="button home-support-button" aria-haspopup="dialog"
-                        onClick={() => setHomeDialog('contribution')}>
-                        Apoiar o Marai <ArrowRight size={16} aria-hidden="true" />
-                    </button>
-                </article>
+                    <span className="home-community-copy">Cofrinho do Marai</span>
+                    <ArrowRight size={16} aria-hidden="true" />
+                </button>
             </section>
             <footer className="page-footer">
                 <span>Feito para conversar, sem medo de errar.</span>

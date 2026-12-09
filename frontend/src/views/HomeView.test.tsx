@@ -38,7 +38,7 @@ it('adds two clearly labelled dialog triggers after the languages without replac
     const section = container.querySelector('.home-community')!;
     expect(section.previousElementSibling?.className).toBe('languages-section');
     expect(section.nextElementSibling?.className).toBe('page-footer');
-    expect([...section.querySelectorAll('h2')].map(value => value.textContent)).toEqual([
+    expect([...section.querySelectorAll('.home-community-copy')].map(value => value.textContent)).toEqual([
         'Sugestões de melhorias', 'Cofrinho do Marai',
     ]);
     for (const trigger of section.querySelectorAll('button')) {
@@ -49,7 +49,7 @@ it('adds two clearly labelled dialog triggers after the languages without replac
 });
 
 it('opens suggestions with the exact Instagram link in a secure new tab and restores focus on Escape', async () => {
-    const trigger = button('Enviar uma sugestão');
+    const trigger = button('Sugestões de melhorias');
     await click(trigger);
     const dialog = container.querySelector('[role="dialog"]')!;
     expect(dialog.getAttribute('aria-modal')).toBe('true');
@@ -71,7 +71,7 @@ it('opens suggestions with the exact Instagram link in a secure new tab and rest
 
 it('keeps both piggy-bank buttons on the existing Pix flow and reports clipboard success and failure', async () => {
     const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
-    await click(button('Apoiar o Marai'));
+    await click(button('Cofrinho do Marai'));
     let dialog = container.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector('h2')?.textContent).toBe('Apoie o Marai');
     const pix = dialog.querySelector<HTMLInputElement>('input')!;
@@ -92,7 +92,7 @@ it('keeps both piggy-bank buttons on the existing Pix flow and reports clipboard
 });
 
 it('closes either dialog only on an outside click or its close button', async () => {
-    for (const label of ['Enviar uma sugestão', 'Apoiar o Marai']) {
+    for (const label of ['Sugestões de melhorias', 'Cofrinho do Marai']) {
         await click(button(label));
         const dialog = container.querySelector('[role="dialog"]')!;
         await act(async () => dialog.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })));

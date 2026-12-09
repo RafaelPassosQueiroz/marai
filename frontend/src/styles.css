@@ -1346,14 +1346,18 @@ em {
 }
 .home-community-card {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-content: start;
-    align-items: start;
-    gap: 18px 14px;
-    padding: 23px;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 16px;
     border: 1px solid #e0e8d9;
     border-radius: 20px;
     background: #fffefa;
+    text-align: left;
+}
+.home-community-card:hover:not(:disabled) {
+    background: #f4f8ef;
+    border-color: #cad9c1;
 }
 .home-community-icon {
     display: inline-flex;
@@ -1367,23 +1371,15 @@ em {
     color: #648456;
     background: #edf4e7;
 }
-.home-community-copy h2 {
-    font-size: 16px;
+.home-community-card > .home-community-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 13px;
+}
+.home-community-copy {
+    font-size: 14px;
     line-height: 1.4;
     font-weight: 650;
-}
-.home-community-copy p {
-    margin-top: 7px;
-    font-size: 12px;
-    line-height: 1.7;
-    color: var(--muted);
-}
-.home-community-card > .button {
-    grid-column: 1 / -1;
-    justify-self: start;
-    min-height: 44px;
-    white-space: normal;
-    text-align: left;
 }
 .home-community-card svg {
     flex-shrink: 0;
@@ -1392,8 +1388,7 @@ em {
     background: #fff6f9;
     border-color: #f0d3df;
 }
-.home-community-support .home-community-icon,
-.home-support-button {
+.home-community-support .home-community-icon {
     color: #963b60;
     background: #fce8ef;
     border-color: #efbfd1;
@@ -1401,9 +1396,9 @@ em {
 .home-community-support .home-community-icon svg {
     fill: #f5aac5;
 }
-.home-support-button:hover:not(:disabled) {
-    background: #f9dce7;
-    border-color: #e4a1bb;
+.home-community-support:hover:not(:disabled) {
+    background: #fce8ef;
+    border-color: #efbfd1;
 }
 .suggestions-contact {
     display: flex;
@@ -1434,9 +1429,6 @@ em {
     .home-community {
         grid-template-columns: 1fr;
         gap: 14px;
-    }
-    .home-community-card {
-        padding: 20px;
     }
 }
 .page-footer {
