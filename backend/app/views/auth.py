@@ -7,9 +7,10 @@ from sqlalchemy import delete
 from sqlalchemy.orm import Session as DBSession
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from ..config import IS_WORKER, settings
-from ..database import database_session, get_db, inline_on_workers
+from ..database import database_session, get_db
 from ..session_reads import read_account
 from ..models import Session, User, now
+from ..services.durable_resources import account_change, prime, revoke
 from ..schemas import (
     AuthCodeInput,
     Credentials,
@@ -115,7 +116,8 @@ async def register(
     except IntegrityError:
         db.rollback()
         raise HTTPException(409, EMAIL_IN_USE) from None
-    establish_session(db, user, response)
+    raw = establish_session(db, user, response)
+    await prime(request, db, user.id, raw)
     account = UserOutput.model_validate(user)
     sent = await initial_verification(db, user)
     return RegistrationOutput(**account.model_dump(), verification_email_sent=sent)
@@ -138,11 +140,14 @@ async def login(
     if not valid or not user_id:
         raise HTTPException(401, "E-mail ou senha incorretos.")
     # An in-flight login must not create a session with the old password after reset.
-    user = lock_user(db, user_id)
-    if user is None or user.password_hash != password_hash:
-        raise HTTPException(401, "E-mail ou senha incorretos.")
-    establish_session(db, user, response)
-    return user
+    async with account_change(request, db, user_id):
+        user = lock_user(db, user_id)
+        if user is None or user.password_hash != password_hash:
+            raise HTTPException(401, "E-mail ou senha incorretos.")
+        raw = establish_session(db, user, response)
+        output = UserOutput.model_validate(user)
+    await prime(request, db, user_id, raw)
+    return output
 
 
 @router.get("/api/auth/me", response_model=UserOutput)
@@ -151,9 +156,9 @@ async def me(account=Depends(read_account)):
 
 
 @router.post("/api/auth/logout")
-@inline_on_workers
-def logout(request: Request, response: Response, db: DBSession = Depends(get_db)):
+async def logout(request: Request, response: Response, db: DBSession = Depends(get_db)):
     raw = request.cookies.get(COOKIE, "")
+    await revoke(request, db, raw)
     db.execute(
         delete(Session).where(
             Session.token_hash == hashlib.sha256(raw.encode()).hexdigest()
@@ -176,8 +181,7 @@ async def resend_verification(
 
 
 @router.post("/api/auth/verify-email", response_model=UserOutput)
-@inline_on_workers
-def verify_email(
+async def verify_email(
     data: AuthCodeInput,
     request: Request,
     user: User = Depends(session_user),
@@ -185,16 +189,19 @@ def verify_email(
 ):
     limit_auth_request(db, "verify-email", client_ip(request), 10, 300, target=user.id)
     key = auth_code_secret()
-    account = lock_user(db, user.id)
-    if account is None:
-        raise HTTPException(400, INVALID_CODE)
-    challenge = locked_code(db, VERIFY_EMAIL, user_id=account.id)
-    accepted = check_code(db, challenge, data.code, key)
-    accepted.attempts_remaining = 0
-    if not account.email_verified:
-        account.email_verified_at = now()
-    db.commit()
-    return account
+    owner = user.id
+    async with account_change(request, db, owner):
+        account = lock_user(db, owner)
+        if account is None:
+            raise HTTPException(400, INVALID_CODE)
+        challenge = locked_code(db, VERIFY_EMAIL, user_id=account.id)
+        accepted = check_code(db, challenge, data.code, key)
+        accepted.attempts_remaining = 0
+        if not account.email_verified:
+            account.email_verified_at = now()
+        db.commit()
+        output = UserOutput.model_validate(account)
+    return output
 
 
 async def send_recovery(scope, email: str):
@@ -253,16 +260,16 @@ async def reset_password(
     # after acquiring the user lock so a resend or concurrent reset wins.
     db.rollback()
     password_hash = await password_work(request, hasher.hash, data.password)
-    user = lock_user(db, user_id)
-    current = locked_code(db, RESET_PASSWORD, user_id=user_id) if user else None
-    if user is None or current is None or current.id != code_id:
-        raise HTTPException(400, INVALID_CODE)
-    user.password_hash = password_hash
-    # A successful reset also proves control of the mailbox, and revokes every old session.
-    if not user.email_verified:
-        user.email_verified_at = now()
-    invalidate_codes(db, user.id)
-    db.execute(delete(Session).where(Session.user_id == user.id))
-    db.commit()
+    async with account_change(request, db, user_id, revoke_all=True):
+        user = lock_user(db, user_id)
+        current = locked_code(db, RESET_PASSWORD, user_id=user_id) if user else None
+        if user is None or current is None or current.id != code_id:
+            raise HTTPException(400, INVALID_CODE)
+        user.password_hash = password_hash
+        if not user.email_verified:
+            user.email_verified_at = now()
+        invalidate_codes(db, user.id)
+        db.execute(delete(Session).where(Session.user_id == user.id))
+        db.commit()
     clear_session_cookie(response)
     return {"ok": True}

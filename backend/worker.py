@@ -65,19 +65,23 @@ class Default(WorkerEntrypoint):
     async def queue(self, batch, env=None, ctx=None):
         from app.services.conversation_journal import persist_conversation
         import json
+        groups = {}
         for message in batch.messages:
             body = message.body
             if hasattr(body, "to_py"):
                 body = body.to_py()
             if isinstance(body, str):
                 body = json.loads(body)
+            identity = (body['conversation_id'], body['owner'])
+            groups.setdefault(identity, []).append(message)
+        for (conversation_id, owner), messages in groups.items():
             try:
-                await persist_conversation({"env": self.env}, body["conversation_id"], body["owner"])
-                message.ack()
+                await persist_conversation({"env": self.env}, conversation_id, owner)
+                for message in messages: message.ack()
             except Exception:
                 # The durable journal outlives the Queue's 24h retention.
                 # Do not log private payloads or database exceptions/parameters.
-                message.retry()
+                for message in messages: message.retry()
 
     async def fetch(self, request):
         if isinstance(request, Request):

@@ -1,6 +1,6 @@
 """Private credentials and short, independently committed capacity reservations."""
 import base64
-from contextlib import contextmanager
+from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
 import json
@@ -49,15 +49,19 @@ def unseal(owner, provider, version, sealed):
 
 
 async def ai_user(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    if not IS_WORKER and not settings.ai_keyring and not settings.openrouter_api_key and settings.ai_quota_limits == "{}":
+    if not IS_WORKER and not settings.durable_ai_state and not settings.ai_keyring and not settings.openrouter_api_key and settings.ai_quota_limits == "{}":
         yield user
         return
-    rows = db.scalars(select(AiCredential).where(AiCredential.user_id == user.id, AiCredential.disabled.is_(False), func.now().is_not(None))) if settings.ai_keyring else ()
-    keys = {row.provider: (row.revision, row.version, row.sealed) for row in rows}
+    if hasattr(request.state, 'authority_keys'):
+        keys = request.state.authority_keys
+    else:
+        rows = db.scalars(select(AiCredential).where(AiCredential.user_id == user.id, AiCredential.disabled.is_(False), func.now().is_not(None))) if settings.ai_keyring else ()
+        keys = {row.provider: (row.revision, row.version, row.sealed) for row in rows}
     token = _context.set((request.scope, user.id, keys))
     try:
         yield user
     finally:
+        request.scope.pop('marai_decrypted_keys', None)
         _context.reset(token)
 
 
@@ -66,7 +70,87 @@ def personal(provider):
     if not ctx or provider not in ctx[2]:
         return None
     revision, version, data = ctx[2][provider]
-    return unseal(ctx[1], provider, version, data)
+    cache = ctx[0].setdefault('marai_decrypted_keys', {})
+    identity = (provider, revision)
+    if identity not in cache: cache[identity] = unseal(ctx[1], provider, version, data)
+    return cache[identity]
+
+
+@asynccontextmanager
+async def capacity(provider, model, key, individual, tokens=0, chars=0):
+    from .durable_resources import enabled, rpc
+    ctx = _context.get()
+    if not ctx or not enabled(ctx[0]):
+        with reserve(provider, model, key, individual, tokens=tokens, chars=chars) as usage:
+            yield usage
+        return
+    if IS_WORKER and not individual and provider != 'openrouter' and model not in settings.ai_shared_models.get(provider, []):
+        raise Exhausted(60)
+    scope, owner, keys = ctx
+    identity = scope.get('marai_account')
+    if not identity: raise Exhausted(2)
+    config = json.loads(settings.ai_quota_limits)
+    bucket, fingerprint, limits = quota_identity(provider, model, key, config)
+    lease = uuid4().hex
+    payload = dict(lease=lease, fingerprint=fingerprint, limits=limits, owner=owner,
+                   tokens=tokens, chars=chars, margin=1 if individual else 1-settings.ai_shared_margin)
+    command = dict(command='reserve', **{k:v for k,v in identity.items() if k!='owner'},
+        provider=provider, individual=individual, revision=keys[provider][0] if individual else None, bucket=bucket, payload=payload)
+    result = await rpc(scope, 'ACCOUNT_STATE', owner, command)
+    if result.get('needs_seed'):
+        # One-time cutover, preserving the existing PostgreSQL budget and
+        # outstanding leases. Never hold its connection during an RPC/model call.
+        with database_session(scope) as db:
+            previous = db.scalar(select(AiCapacity.value).where(AiCapacity.bucket == bucket, func.now().is_not(None))) or {}
+        await rpc(scope, 'AI_CAPACITY', bucket, dict(command='seed', state=previous))
+        result = await rpc(scope, 'ACCOUNT_STATE', owner, command)
+    if result.get('needs_seed'): raise Exhausted(2)
+    if result.get('denied'):
+        if result.get('status') in (403, 451): raise HTTPException(403, 'O serviço recusou esta solicitação.')
+        if result.get('status') == 400: raise HTTPException(503, 'A configuração da IA precisa ser verificada.')
+        raise Exhausted(result.get('delay', 2))
+    started = monotonic(); usage = {}; failure = delay = 0
+    try:
+        yield usage
+    except Exception as exc:
+        response = getattr(exc, 'response', None)
+        failure = getattr(exc, 'status', None) or getattr(exc, 'status_code', None) or getattr(response, 'status_code', 503)
+        from .providers import retry_after
+        delay = getattr(exc, 'delay', 0) or (retry_after(response.headers.get('Retry-After')) if response is not None else 0)
+        raise
+    finally:
+        try:
+            await rpc(scope, 'AI_CAPACITY', bucket, dict(command='settle', lease=lease, owner=owner,
+                tokens=usage.get('tokens'), status=failure, delay=delay,
+                known_group=fingerprint in config.get('groups', {}), latency=int((monotonic()-started)*1000)))
+            if failure == 401 and individual:
+                await rpc(scope, 'ACCOUNT_STATE', owner, dict(command='disable', **{k:v for k,v in identity.items() if k!='owner'},
+                    provider=provider, revision=keys[provider][0]))
+        except Exception:
+            # Conservative estimate remains charged; never replay generation
+            # because accounting failed. The concurrency lease expires.
+            count('ai_capacity_settlement_failed')
+
+
+async def ranked_shared(routes, models):
+    from .durable_resources import enabled, rpc
+    import asyncio
+    ctx = _context.get()
+    if not ctx or not enabled(ctx[0]) or len(routes) < 2: return rank_shared(routes, models)
+    config = json.loads(settings.ai_quota_limits)
+    identities = [quota_identity(p, models[p], key, config) for p,key,_ in routes]
+    states = await asyncio.gather(*(rpc(ctx[0], 'AI_CAPACITY', bucket, dict(command='peek', fingerprint=fp)) for bucket,fp,_ in identities))
+    now = time()
+    def score(i):
+        _, _, limits = identities[i]; state = states[i]
+        wait = max([0, *[r['until']-now for r in state['keys']]])
+        pressure = state['active']/max(1,limits.get('concurrent',16))
+        for row in state['usage']:
+            seconds = 60 if row['name'] in ('rpm','tpm') else 86400
+            if row['start']+seconds > now and limits.get(row['name']):
+                pressure=max(pressure,row['amount']/max(1,limits[row['name']]*(1-settings.ai_shared_margin)))
+        return wait, pressure, i
+    return [routes[i] for i in sorted(range(len(routes)),key=score)]
 
 
 def candidates(provider):

@@ -13,6 +13,16 @@ from .safety import combined_speech_approval, speech_approval
 
 
 async def journal(scope, cid, owner, command, **values):
+    if command == 'complete' and (authority := scope.get('marai_account')):
+        from .durable_resources import rpc
+        result = await rpc(scope, 'ACCOUNT_STATE', owner, dict(command='publish',
+            session=authority['session'], epoch=authority['epoch'], conversation=cid,
+            payload=dict(policy=combined_speech_approval('', 0, '', True), **values)))
+        if result.get('denied'):
+            if result.get('pending'):
+                raise HTTPException(503, 'A conta está sendo atualizada. Tente novamente.', headers={'Retry-After': '2'})
+            raise HTTPException(409 if result.get('signed_in') else 401, 'A conta ou sessão mudou. Tente novamente.')
+        return result
     env = scope.get("env")
     namespace = getattr(env, "CONVERSATIONS", None) if env is not None else None
     if namespace is None:
@@ -92,45 +102,47 @@ async def persist_conversation(scope, cid, owner):
     pending = await journal(scope, cid, owner, "pending")
     if pending.get("missing"):
         return
-    for op in pending["operations"]:
-        version = op["version"]
-        with database_session(scope) as db:
-            conv = db.scalar(select(Conversation).where(
-                Conversation.id == cid, Conversation.user_id == owner,
-            ).with_for_update())
-            if conv is None:
-                # Deleted accounts/conversations must never be resurrected.
-                db.rollback()
-                await journal(scope, cid, owner, "delete")
-                return
-            if conv.version < version:
-                if conv.version != version - 1:
-                    raise RuntimeError("Non-consecutive conversation projection")
-                for item in op["messages"]:
-                    row = db.get(Message, item["id"])
-                    if row is not None and row.conversation_id != cid:
-                        raise RuntimeError("Message ownership mismatch")
-                    if row is None:
-                        row = Message(id=item["id"], conversation_id=cid)
-                        db.add(row)
-                    for key in ("role", "content", "provider", "revision", "sequence", "speech_approval"):
-                        setattr(row, key, item[key])
-                    row.created_at = datetime.fromisoformat(item["created_at"])
-                conv.version = version
-                conv.pending_token = conv.pending_request_id = conv.pending_until = None
-                conv.updated_at = datetime.fromisoformat(op["updated_at"])
-                if conv.summary != op["summary"] or conv.summary_count != op["summary_count"]:
-                    conv.summary_approval = None
-                conv.summary, conv.summary_count = op["summary"], op["summary_count"]
-                # Renames use their own endpoint; never overwrite them with a delayed turn.
-                if op.get("title") and conv.title == op.get("previous_title"):
-                    conv.title = op["title"]
-                db.add(Operation(conversation_id=cid, request_id=op["request_id"], version=version))
-                db.commit()
+    operations = pending['operations']
+    if not operations: return
+    from ..models import uid
+    with database_session(scope) as db:
+        conv = db.scalar(select(Conversation).where(Conversation.id == cid, Conversation.user_id == owner).with_for_update())
+        if conv is None:
+            db.rollback()
+            await journal(scope, cid, owner, 'delete')
+            return
+        recorded = dict(db.execute(select(Operation.request_id, Operation.version).where(
+            Operation.conversation_id == cid, Operation.request_id.in_([op['request_id'] for op in operations]))).all())
+        version = conv.version; changed = {}; inserts = []; latest = None
+        for op in operations:
+            if op['version'] <= conv.version:
+                if recorded.get(op['request_id']) != op['version']: raise RuntimeError('Conflicting conversation projection')
+                continue
+            if op['version'] != version + 1: raise RuntimeError('Non-consecutive conversation projection')
+            version = op['version']; latest = op
+            for item in op['messages']:
+                changed[item['id']] = dict(id=item['id'], conversation_id=cid,
+                    **{k:item[k] for k in ('role','content','provider','revision','sequence','speech_approval')},
+                    created_at=datetime.fromisoformat(item['created_at']))
+            inserts.append(dict(id=uid(), conversation_id=cid, request_id=op['request_id'], version=version))
+            if op.get('title') and conv.title == op.get('previous_title'): conv.title = op['title']
+        if latest:
+            if db.get_bind().dialect.name == 'postgresql':
+                from sqlalchemy.dialects.postgresql import insert
             else:
-                if db.scalar(select(Operation.version).where(Operation.conversation_id == cid,
-                              Operation.request_id == op["request_id"])) != version:
-                    raise RuntimeError("Conflicting conversation projection")
-                db.rollback()
-        # A lost ACK is safe: the committed operation is checked on redelivery.
-        await journal(scope, cid, owner, "ack", version=version)
+                from sqlalchemy.dialects.sqlite import insert
+            stmt = insert(Message).values(list(changed.values()))
+            updated = db.execute(stmt.on_conflict_do_update(index_elements=['id'],
+                set_={key:getattr(stmt.excluded,key) for key in ('role','content','provider','revision','sequence','speech_approval','created_at')},
+                where=Message.conversation_id == cid))
+            if updated.rowcount != len(changed): raise RuntimeError('Message ownership mismatch')
+            db.execute(insert(Operation).values(inserts))
+            conv.version = version
+            conv.pending_token = conv.pending_request_id = conv.pending_until = None
+            conv.updated_at = datetime.fromisoformat(latest['updated_at'])
+            if conv.summary != latest['summary'] or conv.summary_count != latest['summary_count']: conv.summary_approval = None
+            conv.summary, conv.summary_count = latest['summary'], latest['summary_count']
+            db.commit(); count('projection_commits')
+        else: db.rollback()
+    # One acknowledgement per atomic SQL batch; crash/redelivery rechecks receipts.
+    await journal(scope, cid, owner, 'ack', version=operations[-1]['version'])

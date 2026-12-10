@@ -4,7 +4,7 @@ import { api, ApiError } from '../services/api';
 import { revealedText, speechAlignment, speechCues } from '../services/reveal';
 import { decodedAudio, MAX_REPLAY_BYTES, progressiveSpeech, speechEvents } from '../services/speechStream';
 import { useAudioRecorder } from './useAudioRecorder';
-import { prepareBrowserSpeech, type BrowserSpeech } from '../services/browserSpeech';
+import { prepareBrowserSpeech, type BrowserSpeech, type BrowserSpeechFactory } from '../services/browserSpeech';
 import { acknowledgeTurns, deliverTurn, discardRejectedTurn, makeTurn, pendingTurns, putTurn, watchConversation,
     type PendingTurn } from '../services/conversationOutbox';
 
@@ -73,6 +73,7 @@ export function useConversationViewModel(
     const [retryKind, setRetryKind] = useState<'turn' | 'voice' | 'upload' | null>(null);
     const audio = useRef<HTMLAudioElement | null>(null);
     const browserAudio = useRef<{ key: string; player: BrowserSpeech } | null>(null);
+    const preparedVoice = useRef<{ key: string; promise: Promise<BrowserSpeechFactory | null> } | null>(null);
     const browserApprovals = useRef(new Set<string>());
     const audioUrl = useRef('');
     const delivery = useRef<AbortController | null>(null);
@@ -87,6 +88,19 @@ export function useConversationViewModel(
     const busyRef = useRef(false);
     const current = useRef(conversation);
     current.current = conversation;
+    useEffect(() => {
+        const controller = new AbortController();
+        const key = conversation.language + '/' + conversation.snapshot.voice;
+        const prepare = () => {
+            preparedVoice.current = { key, promise: prepareBrowserSpeech(conversation.language, controller.signal, conversation.snapshot.voice)
+                .then(factory => { if (!controller.signal.aborted) playbackMark('marai:voice-ready'); return factory; })
+                .catch(() => null) };
+        };
+        prepare();
+        globalThis.speechSynthesis?.addEventListener('voiceschanged', prepare);
+        return () => { controller.abort(); preparedVoice.current = null;
+            globalThis.speechSynthesis?.removeEventListener('voiceschanged', prepare); };
+    }, [conversation.language, conversation.snapshot.voice]);
     const messages = conversation.messages ?? [];
     let lastMessage: Message | undefined;
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -491,7 +505,9 @@ export function useConversationViewModel(
         setRevealed('');
         setProgress(0);
         try {
-            const native = skipBrowser ? null : await prepareBrowserSpeech(conversation.language, controller.signal);
+            const selected = preparedVoice.current;
+            const native = skipBrowser ? null : await (selected?.key === conversation.language + '/' + conversation.snapshot.voice
+                ? selected.promise : prepareBrowserSpeech(conversation.language, controller.signal, conversation.snapshot.voice));
             if (!alive.current || delivery.current !== controller) return;
             if (native) {
                 if (current.current.async_conversation && message.native_speech === false) {

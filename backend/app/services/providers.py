@@ -6,7 +6,6 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import json
-from itertools import chain
 from math import ceil
 from time import monotonic
 
@@ -14,7 +13,7 @@ import httpx
 from fastapi import HTTPException
 
 from ..config import settings
-from .ai_resources import has_context, personal, rank_shared, reserve, Exhausted
+from .ai_resources import has_context, personal, ranked_shared, capacity as reserve, Exhausted
 from hashlib import sha256
 from ..diagnostics import count, stage
 
@@ -91,7 +90,7 @@ class Providers:
             generation = {"temperature": temperature, "maxOutputTokens": _OUTPUT_TOKENS[purpose][0]}
             if json_mode:
                 generation["responseMimeType"] = "application/json"
-            if purpose == "moderation" and model == "gemini-3.5-flash-lite":
+            if purpose in ("moderation", "turn") and model == "gemini-3.5-flash-lite":
                 generation["thinkingConfig"] = {"thinkingLevel": "MINIMAL"}
             body = {
                 "systemInstruction": {"parts": [{"text": system}]},
@@ -145,6 +144,8 @@ class Providers:
                     raise ValueError("Incomplete response")
                 result = "".join(p.get("text", "") for p in candidate["content"]["parts"] if not p.get("thought")).strip()
                 usage = payload.get("usageMetadata") or {}
+                if isinstance(usage.get('cachedContentTokenCount'), int):
+                    count('tokens.' + metric + '.cached', usage['cachedContentTokenCount'])
                 tokens = (usage.get("promptTokenCount"), usage.get("candidatesTokenCount"), usage.get("thoughtsTokenCount"))
             else:
                 candidate = payload["choices"][0]
@@ -187,16 +188,19 @@ class Providers:
         shared_names = ("gemini",) if audio_only else (preferred, other, "openrouter")
         shared = [(name, key, False) for name in shared_names
                   if (key := getattr(settings, name + "_api_key")) and key not in own_keys]
-        def shared_routes():
+        async def choices():
+            for route in routes:
+                yield route
             if audio_only and (personal("groq") or personal("openrouter")):
                 # Keep personal text-provider priority. Transcribe once rather
                 # than spending shared Gemini capacity ahead of a personal key.
                 return
-            yield from rank_shared(shared, models)
+            for route in await ranked_shared(shared, models):
+                yield route
         estimate = sum(len(m["content"].encode()) + 8 for m in messages) + len(system.encode()) + max(_OUTPUT_TOKENS[purpose])
         if (audio := _AUDIO.get()) is not None:
             estimate += ceil(audio["seconds"] * 32)
-        for name, credential, individual in chain(routes, shared_routes()):
+        async for name, credential, individual in choices():
             if _AUDIO.get() is not None and (name != "gemini" or models[name] not in settings.multimodal_audio_models):
                 continue
             key = (name, models[name], sha256(credential.encode()).digest())
@@ -210,7 +214,7 @@ class Providers:
             if until:
                 self.probing.add(key)
             try:
-                with reserve(name, models[name], credential, individual, tokens=estimate) as usage_record:
+                async with reserve(name, models[name], credential, individual, tokens=estimate) as usage_record:
                     result = await self._call(client, name, models[name], purpose, system, messages, json_mode, temperature, credential, usage_record)
                 self.unavailable_until.pop(key, None)
                 count(f"selected.{purpose}.{name}")

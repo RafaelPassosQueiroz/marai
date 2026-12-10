@@ -25,10 +25,10 @@ VOICES = {
 
 
 async def transcribe(data, filename: str, mime: str, language: str):
-    from .ai_resources import candidates, reserve, Exhausted
+    from .ai_resources import candidates, capacity as reserve, Exhausted
     for key, own in candidates("groq"):
         try:
-            with reserve("groq", settings.groq_stt_model, key, own):
+            async with reserve("groq", settings.groq_stt_model, key, own):
                 return await _transcribe(data, filename, mime, language, key)
         except Exhausted as busy:
             if not own:
@@ -219,12 +219,12 @@ async def gemini_speech(text, language, gender, level):
 
 
 async def synthesize(text, language, gender, level):
-    from .ai_resources import Exhausted, personal, reserve
+    from .ai_resources import Exhausted, personal, capacity as reserve
     own_voice = personal("speechify")
     if (not own_voice and settings.tts_provider == "gemini" and settings.gemini_api_key
             and (not IS_WORKER or {settings.gemini_tts_model, "gemini-3.5-transcribe"} <= set(settings.ai_shared_models.get("gemini", [])))):
         try:
-            with reserve("gemini", settings.gemini_tts_model, settings.gemini_api_key, False, chars=len(text)):
+            async with reserve("gemini", settings.gemini_tts_model, settings.gemini_api_key, False, chars=len(text)):
                 return await gemini_speech(text, language, gender, level)
         except (Exhausted, httpx.HTTPError, KeyError, TypeError, ValueError):
             pass

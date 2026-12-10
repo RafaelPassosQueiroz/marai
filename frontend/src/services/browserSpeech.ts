@@ -22,18 +22,22 @@ export interface BrowserSpeech {
 
 export type BrowserSpeechFactory = (text: string, level: Level, events: BrowserSpeechEvents) => BrowserSpeech;
 
-function selectVoice(engine: SpeechSynthesis, language: Language) {
+function selectVoice(engine: SpeechSynthesis, language: Language, gender?: 'male' | 'female') {
     const locale = browserLocales[language].toLowerCase();
     const voices = engine.getVoices().filter(voice => voice.lang.replaceAll('_', '-').toLowerCase().split('-')[0] === language);
+    // The Web Speech API has no gender field. Prefer recognizable device voice
+    // names when available, without guessing the gender of unknown voices.
+    const feminine = /\b(female|zira|jenny|aria|samantha|victoria|helena|hortense|paulina|alice|kyoko|nanami|francisca)\b/i;
+    const masculine = /\b(male|david|guy|daniel|jorge|pablo|thomas|cosimo|ichiro|antonio)\b/i;
     const score = (voice: SpeechSynthesisVoice) =>
-        Number(voice.lang.replaceAll('_', '-').toLowerCase() === locale) * 4 +
-        Number(voice.localService) * 2 + Number(voice.default);
+        Number(voice.lang.replaceAll('_', '-').toLowerCase() === locale) * 8 +
+        Number(voice.localService) * 4 + Number(gender === 'female' ? feminine.test(voice.name) : gender === 'male' && masculine.test(voice.name)) * 2 + Number(voice.default);
     return voices.sort((a, b) => score(b) - score(a))[0] ?? null;
 }
 
-async function compatibleVoice(engine: SpeechSynthesis, language: Language, signal: AbortSignal) {
+async function compatibleVoice(engine: SpeechSynthesis, language: Language, signal: AbortSignal, gender?: 'male' | 'female') {
     if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-    const available = selectVoice(engine, language);
+    const available = selectVoice(engine, language, gender);
     if (available) return available;
     // Some browsers populate their voice list asynchronously on the first use.
     return new Promise<SpeechSynthesisVoice | null>((resolve, reject) => {
@@ -43,11 +47,11 @@ async function compatibleVoice(engine: SpeechSynthesis, language: Language, sign
             signal.removeEventListener('abort', aborted);
         };
         const changed = () => {
-            const voice = selectVoice(engine, language);
+            const voice = selectVoice(engine, language, gender);
             if (voice) { cleanup(); resolve(voice); }
         };
         const aborted = () => { cleanup(); reject(new DOMException('Aborted', 'AbortError')); };
-        const timer = setTimeout(() => { cleanup(); resolve(selectVoice(engine, language)); }, 1000);
+        const timer = setTimeout(() => { cleanup(); resolve(selectVoice(engine, language, gender)); }, 1000);
         engine.addEventListener('voiceschanged', changed);
         signal.addEventListener('abort', aborted, { once: true });
         changed();
@@ -172,11 +176,11 @@ function player(engine: SpeechSynthesis, voice: SpeechSynthesisVoice, language: 
     };
 }
 
-export async function prepareBrowserSpeech(language: Language, signal: AbortSignal): Promise<BrowserSpeechFactory | null> {
+export async function prepareBrowserSpeech(language: Language, signal: AbortSignal, gender?: 'male' | 'female'): Promise<BrowserSpeechFactory | null> {
     if (typeof speechSynthesis === 'undefined' || typeof SpeechSynthesisUtterance !== 'function') return null;
     const engine = speechSynthesis;
     let voice: SpeechSynthesisVoice | null;
-    try { voice = await compatibleVoice(engine, language, signal); }
+    try { voice = await compatibleVoice(engine, language, signal, gender); }
     catch (error) {
         if (signal.aborted) throw error;
         return null;

@@ -27,6 +27,12 @@ def journal_node(monkeypatch):
     try:
         port = int(process.stdout.readline().strip())
         async def call(scope, cid, owner, command, **values):
+            if command == 'complete' and (authority := scope.get('marai_account')):
+                from app.services.durable_resources import rpc
+                result = await rpc(scope, 'ACCOUNT_STATE', owner, dict(command='publish',
+                    session=authority['session'], epoch=authority['epoch'], conversation=cid, payload=values))
+                if result.get('denied'): raise HTTPException(401, 'Entre novamente para continuar.')
+                return result
             async with httpx.AsyncClient(trust_env=False) as http:
                 response = await http.post(f'http://127.0.0.1:{port}', json={
                     'conversation_id': cid, 'owner': owner, 'command': command, **values})
@@ -34,6 +40,7 @@ def journal_node(monkeypatch):
                     raise HTTPException(response.status_code, response.json().get('detail'),
                                         headers={'Retry-After': response.headers['Retry-After']} if 'Retry-After' in response.headers else None)
                 return response.json()
+        call.base_url = f'http://127.0.0.1:{port}'
         for module in (journal_service, fast, routes): monkeypatch.setattr(module, 'journal', call)
         monkeypatch.setattr(settings, 'async_conversations', True)
         yield call
@@ -206,3 +213,26 @@ def test_history_handoff_during_queue_commit_does_not_lose_a_page(client, ai, jo
     page = client.get(f'/api/conversations/{cid}/messages?before=2')
     assert page.status_code == 200, page.text
     assert [m['sequence'] for m in page.json()['messages']] == [0, 1]
+
+
+def test_ten_pending_turns_use_one_projection_commit_and_one_ack(client, ai, journal_node, combined_ai, monkeypatch):
+    from sqlalchemy import event
+    owner = register(client)['id']; cid = conversation(client, character(client))['id']
+    for version in range(10):
+        assert send(client, cid, version, f'batch-turn-{version:03}').status_code == 200
+    commits, acknowledgements = [], []
+    engine = database.SessionLocal.kw['bind']
+    def committed(*args): commits.append(1)
+    async def tracked(scope, conv_id, user_id, command, **values):
+        if command == 'ack': acknowledgements.append(values['version'])
+        return await journal_node(scope, conv_id, user_id, command, **values)
+    monkeypatch.setattr(journal_service, 'journal', tracked)
+    event.listen(engine, 'commit', committed)
+    try: asyncio.run(journal_service.persist_conversation({}, cid, owner))
+    finally: event.remove(engine, 'commit', committed)
+    assert commits == [1]
+    assert acknowledgements == [10]
+    with database.SessionLocal() as db:
+        assert db.get(Conversation, cid).version == 10
+        assert db.scalar(select(func.count()).select_from(Message).where(Message.conversation_id == cid)) == 20
+        assert db.scalar(select(func.count()).select_from(Operation).where(Operation.conversation_id == cid)) == 10

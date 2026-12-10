@@ -62,8 +62,10 @@ def session_digest(request: Request) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
-@inline_on_workers
-def session_user(request: Request, db: DBSession = Depends(get_db)):
+async def session_user(request: Request, db: DBSession = Depends(get_db)):
+    from .services.durable_resources import authenticate, enabled
+    if enabled(request.scope):
+        return await authenticate(request, db)
     token_hash = session_digest(request)
     # NOW() keeps session and verification reads out of the Hyperdrive cache.
     with stage("authentication"):
@@ -96,7 +98,8 @@ def current_user(user: User = Depends(session_user)):
 
 
 def establish_session(db: DBSession, user: User, response: Response):
-    raw = secrets.token_urlsafe(48)
+    from .services.durable_resources import new_token
+    raw = new_token(user.id)
     expires = datetime.now(timezone.utc) + timedelta(days=settings.session_days)
     db.add(
         Session(
@@ -115,3 +118,4 @@ def establish_session(db: DBSession, user: User, response: Response):
         max_age=settings.session_days * 86400,
         path="/",
     )
+    return raw

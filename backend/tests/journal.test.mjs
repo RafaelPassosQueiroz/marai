@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ConversationJournal } from '../conversation-journal.mjs';
+import { sqliteStorage } from './sqlite-storage.mjs';
 
-export function fixture() {
-  const data = new Map();
+export function fixture(initial = []) {
+  const data = new Map(initial);
   let alarm = null;
   let chain = Promise.resolve();
   const storage = {
@@ -17,7 +18,8 @@ export function fixture() {
       catch (error) { data.clear(); for (const [k, v] of snapshot) data.set(k, v); alarm = oldAlarm; throw error; }
     },
   };
-  const ctx = { storage, blockConcurrencyWhile(fn) { const next = chain.then(fn); chain = next.catch(() => {}); return next; } };
+  const sqlite = sqliteStorage(storage);
+  const ctx = { storage: sqlite.storage, blockConcurrencyWhile(fn) { const next = chain.then(fn); chain = next.catch(() => {}); return next; } };
   const sent = [];
   const env = { CONVERSATION_WRITES: { async send(body) { sent.push(body); } } };
   const actor = new ConversationJournal(ctx, env);
@@ -37,7 +39,7 @@ export function fixture() {
         { id: 'reply-' + version, role: 'assistant', provider: 'test', content: 'Reply', native_speech: true, sequence: version * 2 + 1, revision: 0 }],
     } });
   };
-  return { actor, ctx, env, data, call, seed, turn, sent, alarm: () => alarm };
+  return { actor, ctx, env, data, call, seed, turn, sent, ...sqlite, alarm: () => alarm };
 }
 
 test('pending context is immediately authoritative, survives restart and includes previous unsaved turns', async () => {
@@ -78,7 +80,7 @@ test('bounded context, ordered pending archive and recovery after Queue quota/ex
   const page = (await f.call('history', { before: 10 })).body.messages;
   assert.deepEqual(page.map(m => m.sequence), Array.from({ length: 10 }, (_, i) => i));
   f.env.CONVERSATION_WRITES.send = async () => { throw new Error('free quota exceeded'); };
-  await assert.rejects(() => f.actor.alarm());
+  await f.actor.alarm();
   assert.ok(f.alarm() > Date.now());
   assert.equal((await f.call('pending')).body.operations.length, 10);
   f.env.CONVERSATION_WRITES.send = async body => f.sent.push(body);
@@ -107,7 +109,8 @@ test('large multilingual bounded context is split below the storage value limit'
     content: '\u65e5'.repeat(4000), provider: 'test' })));
   const state = (await f.call('head')).body.state;
   assert.equal(state.messages.length, 40);
-  assert.ok(f.data.size > 10);
+  assert.equal(f.database.prepare('SELECT count(*) AS n FROM messages').get().n, 40);
+  assert.equal(f.data.has('head'), false);
 });
 
 test('expired leases recover safely and cannot change the original request payload', async () => {
@@ -126,4 +129,51 @@ test('native speech decisions are invalidated when policy changes', async () => 
   const f = fixture(); await f.seed(); await f.turn(0);
   assert.equal((await f.call('head')).body.view.messages.at(-1).native_speech, true);
   assert.equal((await f.call('head', { policy: 'new-policy' })).body.view.messages.at(-1).native_speech, undefined);
+});
+
+test('legacy migration preserves pending bodies, active reservations and compact receipts across restarts', async () => {
+  const op = { hash: 'pending-hash', version: 2, messages: [], summary: 'Saved memory', summary_count: 2 };
+  const legacy = { owner: 'owner', view: { id: 'conversation', title: 'Legacy' }, version: 2, persisted: 1,
+    messages: [{ id: 'old-message', sequence: 1, role: 'assistant', content: 'Hello' }], summary: op.summary,
+    summary_count: 2, pending: [{ id: 'pending', version: 2 }], deleted: false, has_user: true,
+    lease: { id: 'active', token: 'active', hash: 'active-hash', until: Date.now() + 100000 } };
+  const f = fixture([['head', { parts: ['part:0'] }], ['part:0', JSON.stringify(legacy)],
+    ['op:pending', op], ['op:acknowledged', { hash: 'old-hash', version: 1 }]]);
+  assert.equal((await f.call('head')).body.state.summary, 'Saved memory');
+  assert.equal((await f.call('pending')).body.operations[0].hash, 'pending-hash');
+  assert.equal((await f.call('claim', { request_id: 'active', hash: 'active-hash', version: 2 })).status, 409);
+  assert.equal((await f.call('claim', { request_id: 'acknowledged', hash: 'old-hash' })).body.completed, true);
+  assert.equal(f.data.has('part:0'), false);
+  assert.deepEqual(f.data.get('op:pending'), { hash: 'pending-hash', version: 2 });
+  assert.equal(JSON.parse(f.data.get('sql-journal-active')).deleted, true);
+  await f.call('ack', { version: 2 });
+  const restarted = new ConversationJournal(f.ctx, f.env);
+  assert.equal((await restarted.execute({ command: 'pending', owner: 'owner' })).operations.length, 0);
+  assert.equal((await restarted.execute({ command: 'claim', owner: 'owner', request_id: 'acknowledged', hash: 'old-hash' })).completed, true);
+});
+
+test('queue dispatch is coalesced until acknowledgement and a failed SQL completion rolls back', async () => {
+  const f = fixture(); await f.seed(); await f.turn(0); await f.actor.alarm();
+  await f.turn(1); await f.actor.alarm();
+  assert.equal(f.sent.length, 1);
+  await f.call('ack', { version: 1 }); await f.actor.alarm();
+  assert.equal(f.sent.length, 2);
+  await f.call('claim', { version: 2, request_id: 'broken', hash: 'broken', token: 'broken' });
+  await assert.rejects(f.call('complete', { token: 'broken', base_version: 2, operation: {
+    messages: [{ id: 'new-a', sequence: 9 }, { id: 'new-b', sequence: 9 }],
+  } }), /UNIQUE/);
+  assert.equal((await f.call('head')).body.state.version, 2);
+  assert.equal(f.database.prepare("SELECT count(*) AS n FROM messages WHERE id='new-a'").get().n, 0);
+  assert.ok(f.alarm());
+});
+
+test('warm claims never rewrite message rows and complete changes only the two new messages', async () => {
+  const f = fixture(); await f.seed(Array.from({ length: 40 }, (_, i) => ({ id: String(i), sequence: i, role: 'assistant', content: 'x'.repeat(2000) })));
+  const bodies = () => f.database.prepare('SELECT id,body FROM messages ORDER BY id').all();
+  const before = bodies();
+  await f.call('claim', { version: 0, request_id: 'first', token: 'first', hash: 'first' });
+  assert.deepEqual(bodies(), before);
+  await f.call('complete', { token: 'first', base_version: 0, operation: { summary: '', summary_count: 0,
+    messages: [{ id: 'u', sequence: 40, role: 'user', content: 'Hi' }, { id: 'a', sequence: 41, role: 'assistant', content: 'Hello' }] } });
+  assert.equal(bodies().filter(row => before.some(old => old.id === row.id && old.body === row.body)).length, 38);
 });
