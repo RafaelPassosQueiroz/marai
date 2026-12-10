@@ -6,6 +6,7 @@ import json
 from fastapi import HTTPException
 
 from ..config import settings
+from ..diagnostics import clock, elapsed, stage, count
 from ..models import uid, now
 from ..repositories import own_conversation
 from ..security import rate_limit
@@ -18,11 +19,14 @@ from .conversation import _session_valid, submit_turn
 
 async def fast_turn(cid, data, user, db, scope, session_hash, audio=None):
     owner = user.id
+    preparing = clock()
     digest = sha256(json.dumps([data.action, data.text], ensure_ascii=False).encode())
     if audio:
         digest.update(audio[0]); digest.update(audio[1].encode())
     token = uid()
+    elapsed('audio.fingerprint' if audio else 'context.prepare', preparing)
     db.rollback()
+    loading = clock()
     claim = await journal(scope, cid, owner, "claim", request_id=data.request_id,
                           hash=digest.hexdigest(), version=data.expected_version, token=token)
     if claim.get("missing"):
@@ -30,15 +34,20 @@ async def fast_turn(cid, data, user, db, scope, session_hash, audio=None):
         db.expunge(conv)
         initial = await ensure_journal(scope, db, conv, owner)
         if initial.get("legacy_memory"):
+            elapsed('context.load', loading)
             if audio is not None:
+                count('audio_transcription_fallback')
                 from ..services.voice import transcribe
                 data = data.model_copy(update={"text": await transcribe(audio[0], audio[2], audio[1], conv.language)})
             return await submit_turn(cid, data, user, db, scope, session_hash, incremental=True)
         claim = await journal(scope, cid, owner, "claim", request_id=data.request_id,
                               hash=digest.hexdigest(), version=data.expected_version, token=token)
     if claim.get("completed"):
+        elapsed('context.load', loading)
+        count('interaction_reused')
         return claim["view"]
     state = claim["state"]
+    elapsed('context.load', loading)
     messages = state["messages"]
     last = messages[-1] if messages else None
     completed = False
@@ -61,6 +70,7 @@ async def fast_turn(cid, data, user, db, scope, session_hash, audio=None):
                         raise AudioFallback()
                     outcome = await generate(state, data, audio)
                 except AudioFallback:
+                    count('audio_transcription_fallback')
                     # Never bypass native safety, invalid credentials/requests, or malformed decisions.
                     from ..services.voice import transcribe
                     transcript = await transcribe(audio[0], audio[2], audio[1], state["view"]["language"])
@@ -94,8 +104,9 @@ async def fast_turn(cid, data, user, db, scope, session_hash, audio=None):
                      "summary_count": summary_count, "updated_at": stamp, "previous_title": state["view"]["title"]}
         if data.action == "message" and not state.get("has_user", False) and provider != "safety":
             operation["title"] = text[:75]
-        result = await journal(scope, cid, owner, "complete", token=token,
-                               base_version=state["version"], operation=operation)
+        with stage('durable.commit'):
+            result = await journal(scope, cid, owner, "complete", token=token,
+                                   base_version=state["version"], operation=operation)
         completed = True
         return result["view"]
     except TimeoutError:

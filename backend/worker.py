@@ -1,6 +1,7 @@
 """Cloudflare entrypoints for the API and private password computation."""
 
 from urllib.parse import urlsplit
+from time import perf_counter
 
 from js import Blob, Object, Request as FetchRequest
 from pyodide.ffi import to_js
@@ -84,6 +85,7 @@ class Default(WorkerEntrypoint):
                 for message in messages: message.retry()
 
     async def fetch(self, request):
+        request_started = perf_counter()
         if isinstance(request, Request):
             request = request.js_object
         request = await bounded_request(request)
@@ -99,6 +101,8 @@ class Default(WorkerEntrypoint):
 
         async def worker_app(scope, receive, send):
             if scope["type"] == "http":
+                scope['marai_request_started'] = request_started
+                scope['marai_ingress_ms'] = round((perf_counter()-request_started)*1000,2)
                 scope["marai_context"] = self.ctx
                 scope["headers"] = [
                     (name, value) for name, value in scope["headers"] if name != b"host"

@@ -1,5 +1,6 @@
 """Private authority RPCs; no plaintext credentials leave this request."""
 from collections import OrderedDict
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 import hashlib
@@ -50,10 +51,39 @@ async def rpc(scope, binding, identity, payload):
             raise HTTPException(response.status, result.get('detail', 'Serviço temporariamente indisponível.'))
     except HTTPException:
         raise
-    except Exception:
+    except Exception as exc:
         count('authority_unavailable')
-        raise HTTPException(503, 'Serviço temporariamente indisponível. Tente novamente.', headers={'Retry-After': '2'}) from None
+        error = HTTPException(503, 'Serviço temporariamente indisponível. Tente novamente.', headers={'Retry-After': '2'})
+        error.retryable = not bool(getattr(exc, 'overloaded', False))
+        raise error from None
     return result
+
+
+async def transition(scope, owner, payload):
+    """Only idempotent authority commands; never replay SQL or password work."""
+    for attempt in range(2):
+        try:
+            return await rpc(scope, 'ACCOUNT_STATE', owner, payload)
+        except HTTPException as exc:
+            if attempt or exc.status_code not in (500, 502, 503, 504) or not getattr(exc, 'retryable', True):
+                raise
+            await asyncio.sleep(.1)
+
+
+def unavailable(state=None):
+    remaining = ((state or {}).get('recover_after', 0) - time()*1000) / 1000
+    return HTTPException(503, 'A conta está sendo atualizada. Tente novamente.',
+                         headers={'Retry-After': str(max(1, min(30, int(remaining) + 1)))})
+
+
+def account_marker(db, owner):
+    from .ai_resources import capacity_row, Exhausted
+    try:
+        return capacity_row(db, 'account-state/' + owner)
+    except Exhausted as exc:
+        db.rollback()
+        raise HTTPException(503, 'A conta está sendo atualizada. Tente novamente.',
+                            headers={'Retry-After': str(exc.delay)}) from None
 
 
 def new_token(owner):
@@ -124,7 +154,7 @@ async def authenticate(request, db):
     db.rollback()
     result = await rpc(request.scope, 'ACCOUNT_STATE', owner, dict(command='authorize', session=digest))
     if result.get('pending') and result.get('recover_after', 0) <= time()*1000:
-        await recover(request.scope, db, owner)
+        await recover(request.scope, db, owner, expected_epoch=result['epoch'])
         result = await rpc(request.scope, 'ACCOUNT_STATE', owner, dict(command='authorize', session=digest))
     if result.get('pending'):
         raise HTTPException(503, 'A segurança da sua conta está sendo atualizada. Tente novamente.', headers={'Retry-After': '2'})
@@ -148,55 +178,105 @@ async def finish(scope, db, owner, grant, seed_hash=None):
             expiry = row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None else row.expires_at
             seed = dict(hash=seed_hash, expires=int(expiry.timestamp()*1000))
     db.rollback()
-    result = await rpc(scope, 'ACCOUNT_STATE', owner, dict(command='finish', token=grant['token'],
+    result = await transition(scope, owner, dict(command='finish', token=grant['token'],
         epoch=grant['epoch'], profile=profile, keys=keys, seed_session=seed))
     if result.get('denied'):
-        raise HTTPException(503, 'A conta está sendo atualizada. Tente novamente.')
+        raise unavailable(result)
 
 
-async def recover(scope, db, owner, previous=None):
-    from .ai_resources import capacity_row
+async def recover(scope, db, owner, previous=None, expected_epoch=None, seed_hash=None):
     db.rollback()
-    marker = capacity_row(db, 'account-state/' + owner)
+    state = await transition(scope, owner, dict(command='epoch'))
+    if state.get('blocked'):
+        raise HTTPException(403, 'A conta não está disponível.')
+    if not state['pending'] or expected_epoch is not None and state['epoch'] != expected_epoch:
+        return False
+    marker = account_marker(db, owner)
     floor = marker.value.get('epoch', 0)
     db.rollback()
-    grant = await rpc(scope, 'ACCOUNT_STATE', owner, dict(command='recover', nonce=uid(), previous_token=previous, floor=floor))
+    grant = await transition(scope, owner, dict(command='recover', nonce=uid(), previous_token=previous,
+                                               floor=floor, expected_epoch=state['epoch']))
+    if grant.get('settled'):
+        return False
     if grant.get('denied'):
-        raise HTTPException(503, 'A conta está sendo atualizada. Tente novamente.', headers={'Retry-After': '2'})
-    row = capacity_row(db, 'account-state/' + owner)
+        if grant.get('epoch') != state['epoch'] or not grant.get('pending'):
+            return False
+        raise unavailable(grant)
+    row = account_marker(db, owner)
     if row.value.get('epoch', 0) >= grant['epoch']:
         db.rollback(); raise HTTPException(409, 'A conta foi atualizada. Tente novamente.')
     row.value = {'epoch': grant['epoch']}; db.commit()
-    await finish(scope, db, owner, grant)
+    await finish(scope, db, owner, grant, seed_hash)
+    count('account_recovered')
+    return True
+
+
+async def begin_change(request, db, owner, revoke_all):
+    identity = request.scope.get('marai_account')
+    proof = dict(require_session=True, session=identity['session'], auth_epoch=identity['epoch']) if identity and identity['owner'] == owner else {}
+    state = None
+    for attempt in range(6):
+        db.rollback()
+        state = await transition(request.scope, owner, dict(command='epoch'))
+        if state.get('blocked'): raise HTTPException(403, 'A conta não está disponível.')
+        if state['pending']:
+            if state.get('recover_after', 0) <= time()*1000:
+                await recover(request.scope, db, owner, expected_epoch=state['epoch'])
+            elif attempt < 5:
+                await asyncio.sleep(min(.8, .1 * 2**attempt))
+            continue
+        if proof and proof['auth_epoch'] != state['epoch']:
+            raise HTTPException(409, 'A conta foi atualizada. Tente novamente.')
+        nonce = uid()
+        try:
+            grant = await transition(request.scope, owner, dict(command='begin', nonce=nonce,
+                expected_epoch=state['epoch'], revoke_all=revoke_all, **proof))
+        except Exception:
+            # begin may have committed even when its reply never arrived.
+            try: await recover(request.scope, db, owner, nonce, state['epoch'] + 1)
+            except Exception: pass
+            raise
+        if grant.get('denied'):
+            if grant.get('blocked'): raise HTTPException(403, 'A conta não está disponível.')
+            if proof and not grant.get('signed_in'): raise HTTPException(401, 'Entre novamente para continuar.')
+            if attempt < 5: await asyncio.sleep(min(.8, .1 * 2**attempt))
+            continue
+        try:
+            row = account_marker(db, owner)
+            if row.value.get('epoch', 0) == grant['expected']:
+                row.value = {'epoch': grant['epoch']}
+                return grant
+            # Reconcile both directions of epoch drift before allowing a write.
+            db.rollback()
+            await recover(request.scope, db, owner, grant['token'], grant['epoch'])
+        except BaseException:
+            db.rollback()
+            try: await recover(request.scope, db, owner, grant['token'], grant['epoch'])
+            except Exception: pass
+            raise
+    raise unavailable(state)
 
 
 @asynccontextmanager
 async def account_change(request, db, owner, revoke_all=False):
     if not coordinates_changes(request.scope):
         yield None; return
-    from .ai_resources import capacity_row
-    db.rollback()
-    identity = request.scope.get('marai_account')
-    proof = dict(require_session=True, session=identity['session'], auth_epoch=identity['epoch']) if identity and identity['owner'] == owner else {}
-    grant = await rpc(request.scope, 'ACCOUNT_STATE', owner, dict(command='begin', nonce=uid(), revoke_all=revoke_all, **proof))
-    if grant.get('denied'):
-        if grant.get('blocked'): raise HTTPException(403, 'A conta não está disponível.')
-        if not grant.get('pending'):
-            raise HTTPException(409 if grant.get('signed_in') else 401, 'A conta ou sessão mudou. Tente novamente.')
-        raise HTTPException(503, 'A conta está sendo atualizada. Tente novamente.', headers={'Retry-After': '2'})
+    grant = await begin_change(request, db, owner, revoke_all)
     try:
-        row = capacity_row(db, 'account-state/' + owner)
-        if row.value.get('epoch', 0) != grant['expected']:
-            raise HTTPException(409, 'A conta foi atualizada. Tente novamente.')
-        row.value = {'epoch': grant['epoch']}
         yield grant
     except BaseException:
         db.rollback()
-        try: await recover(request.scope, db, owner, grant['token'])
+        try: await recover(request.scope, db, owner, grant['token'], grant['epoch'])
         except Exception: pass  # persistent barrier remains fail closed
         raise
     else:
-        await finish(request.scope, db, owner, grant)
+        try:
+            await finish(request.scope, db, owner, grant, grant.get('seed_hash'))
+        except Exception:
+            db.rollback()
+            try: restored = await recover(request.scope, db, owner, grant['token'], grant['epoch'], grant.get('seed_hash'))
+            except Exception: restored = False
+            if not restored: raise
 
 
 async def revoke(request, db, raw):

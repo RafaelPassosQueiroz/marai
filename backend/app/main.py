@@ -40,8 +40,8 @@ if not IS_WORKER:
         allow_origins=[settings.frontend_url.rstrip("/")],
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-        allow_headers=["Content-Type", "X-Marai-Interaction"],
-        expose_headers=["Retry-After"],
+        allow_headers=["Content-Type", "X-Marai-Interaction", "Authorization", "X-Marai-Recovery"],
+        expose_headers=["Retry-After", "Server-Timing", "X-Marai-Diagnostic-Id"],
     )
 class RequestSafetyMiddleware:
     def __init__(self, app):

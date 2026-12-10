@@ -6,7 +6,7 @@ from math import isfinite
 import httpx
 from fastapi import HTTPException
 from ..config import IS_WORKER, settings
-from ..diagnostics import count, stage
+from ..diagnostics import count, stage, timed, ai_attempt
 from .dialogue import LANGUAGES
 from .speechify import speechify_speech
 from .providers import retry_after
@@ -24,12 +24,14 @@ VOICES = {
 }
 
 
+@timed('transcription')
 async def transcribe(data, filename: str, mime: str, language: str):
     from .ai_resources import candidates, capacity as reserve, Exhausted
-    for key, own in candidates("groq"):
+    for attempt, (key, own) in enumerate(candidates("groq")):
         try:
             async with reserve("groq", settings.groq_stt_model, key, own):
-                return await _transcribe(data, filename, mime, language, key)
+                with ai_attempt('groq', 'transcription', fallback=attempt > 0):
+                    return await _transcribe(data, filename, mime, language, key)
         except Exhausted as busy:
             if not own:
                 raise HTTPException(429, "Aguarde para transcrever novamente.", headers={"Retry-After": str(busy.delay)})

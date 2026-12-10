@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     durable_ai_state: bool = False
     multimodal_audio_models: list[str] = Field(default_factory=lambda: ["gemini-3.5-flash-lite", "gemini-3.5-flash"])
     diagnostics_sample_percent: int = Field(0, ge=0, le=5)
+    diagnostics_enabled: bool = False
+    diagnostics_token: SecretStr = SecretStr('')
     tts_provider: str = "edge"
     frontend_url: str = "http://localhost:5173"
     cookie_secure: bool = False

@@ -47,7 +47,7 @@ if IS_WORKER:
             poolclass=NullPool,
             hide_parameters=True,
         )
-        if settings.diagnostics_sample_percent:
+        if settings.diagnostics_sample_percent or settings.diagnostics_enabled:
             track_database(worker_engine)
         return worker_engine
 
@@ -56,7 +56,7 @@ else:
     from .database_engine import create_database_engine
 
     engine = create_database_engine(settings.database_url)
-    if settings.diagnostics_sample_percent:
+    if settings.diagnostics_sample_percent or settings.diagnostics_enabled:
         track_database(engine)
 SessionLocal = sessionmaker(bind=engine, expire_on_commit=False)
 

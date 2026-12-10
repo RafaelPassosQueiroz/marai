@@ -15,7 +15,7 @@ from fastapi import HTTPException
 from ..config import settings
 from .ai_resources import has_context, personal, ranked_shared, capacity as reserve, Exhausted
 from hashlib import sha256
-from ..diagnostics import count, stage
+from ..diagnostics import count, stage, ai_attempt
 
 
 _CLIENT = ContextVar("llm_client", default=None)
@@ -177,6 +177,8 @@ class Providers:
         other = "groq" if preferred == "gemini" else "gemini"
         models = self._models("generation" if purpose == "turn" else purpose)
         quota_delays = []
+        attempted = 0
+        considered = 0
         models["openrouter"] = "openrouter/free"
         audio_only = _AUDIO.get() is not None
         if audio_only and models["gemini"] not in settings.multimodal_audio_models:
@@ -203,6 +205,7 @@ class Providers:
         async for name, credential, individual in choices():
             if _AUDIO.get() is not None and (name != "gemini" or models[name] not in settings.multimodal_audio_models):
                 continue
+            considered += 1
             key = (name, models[name], sha256(credential.encode()).digest())
             until, previous_status = self.unavailable_until.get(key, (0, 0))
             remaining = until - monotonic()
@@ -215,7 +218,9 @@ class Providers:
                 self.probing.add(key)
             try:
                 async with reserve(name, models[name], credential, individual, tokens=estimate) as usage_record:
-                    result = await self._call(client, name, models[name], purpose, system, messages, json_mode, temperature, credential, usage_record)
+                    with ai_attempt(name, purpose, fallback=attempted > 0 or considered > 1):
+                        attempted += 1
+                        result = await self._call(client, name, models[name], purpose, system, messages, json_mode, temperature, credential, usage_record)
                 self.unavailable_until.pop(key, None)
                 count(f"selected.{purpose}.{name}")
                 return result, name

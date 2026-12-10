@@ -177,7 +177,7 @@ def test_interrupted_refresh_after_commit_recovers_the_committed_key(client, ai,
     assert pending['pending']
     # Supply the mutation nonce as the same trusted failed writer would; timeout
     # recovery uses the identical protocol after 30 seconds in production.
-    grant_token = next(payload['nonce'] for binding,identity,payload in reversed(authority[1]) if payload.get('command')=='begin')
+    grant_token = next(payload['nonce'] for binding,identity,payload in reversed(authority[1]) if payload.get('command') in ('begin','recover'))
     with database.SessionLocal() as db: asyncio.run(durable.recover({},db,user['id'],grant_token))
     live = asyncio.run(authority[0]({},'ACCOUNT_STATE',user['id'],dict(command='authorize',session=digest)))
     assert live['keys']['gemini'][0] == 'test-revision'
