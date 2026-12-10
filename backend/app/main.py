@@ -100,7 +100,7 @@ async def config():
         "max_audio_bytes": settings.max_audio_bytes,
         "ai_configured": bool(settings.gemini_api_key or settings.groq_api_key or settings.openrouter_api_key),
         "personal_ai": bool(settings.ai_keyring),
-        "voice_provider": settings.tts_provider,
+        "voice_provider": "browser" if settings.async_conversations else settings.tts_provider,
     }
 
 

@@ -4,6 +4,9 @@ import { api, ApiError } from '../services/api';
 import { revealedText, speechAlignment, speechCues } from '../services/reveal';
 import { decodedAudio, MAX_REPLAY_BYTES, progressiveSpeech, speechEvents } from '../services/speechStream';
 import { useAudioRecorder } from './useAudioRecorder';
+import { prepareBrowserSpeech, type BrowserSpeech } from '../services/browserSpeech';
+import { acknowledgeTurns, deliverTurn, discardRejectedTurn, makeTurn, pendingTurns, putTurn, watchConversation,
+    type PendingTurn } from '../services/conversationOutbox';
 
 type Pending = {
     action: 'message' | 'start' | 'regenerate' | 'topic';
@@ -69,12 +72,17 @@ export function useConversationViewModel(
     } | null>(null);
     const [retryKind, setRetryKind] = useState<'turn' | 'voice' | 'upload' | null>(null);
     const audio = useRef<HTMLAudioElement | null>(null);
+    const browserAudio = useRef<{ key: string; player: BrowserSpeech } | null>(null);
+    const browserApprovals = useRef(new Set<string>());
     const audioUrl = useRef('');
     const delivery = useRef<AbortController | null>(null);
     const lifetime = useRef(new AbortController());
     const replay = useRef(new Map<string, Replay>());
     const alive = useRef(true);
     const pending = useRef<Pending | null>(null);
+    const durablePending = useRef<PendingTurn | null>(null);
+    const [syncStatus, setSyncStatus] = useState('');
+    const [recovering, setRecovering] = useState(Boolean(conversation.async_conversation && conversation.owner_id));
     const failedAudio = useRef<Blob | null>(null);
     const busyRef = useRef(false);
     const current = useRef(conversation);
@@ -88,7 +96,7 @@ export function useConversationViewModel(
         }
     }
     const responseBusy = ['uploading', 'thinking', 'voicing'].includes(state);
-    const busy = responseBusy || ['permission', 'stopping'].includes(recording.status);
+    const busy = recovering || responseBusy || ['permission', 'stopping'].includes(recording.status);
     const recordingStates: Partial<Record<typeof recording.status, ConversationState>> = {
         permission: 'permission',
         recording: 'recording',
@@ -122,6 +130,9 @@ export function useConversationViewModel(
     const stopAudio = useCallback(() => {
         delivery.current?.abort();
         delivery.current = null;
+        const native = browserAudio.current;
+        browserAudio.current = null;
+        native?.player.cancel();
         detachPlayer();
     }, [detachPlayer]);
 
@@ -130,13 +141,81 @@ export function useConversationViewModel(
         const controller = new AbortController();
         lifetime.current = controller;
         const cache = replay.current;
+        const approvals = browserApprovals.current;
         return () => {
             alive.current = false;
             controller.abort();
             stopAudio();
             cache.clear();
+            approvals.clear();
         };
     }, [stopAudio]);
+
+    useEffect(() => {
+        const owner = conversation.owner_id;
+        if (!conversation.async_conversation || !owner) return;
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        let checks = 0;
+        const recover = async (force = false) => {
+            if (controller.signal.aborted) return;
+            if (busyRef.current) {
+                // One bounded deferred check after a local write, including when
+                // that write completed while speech was still starting.
+                clearTimeout(timer);
+                timer = setTimeout(() => { void recover(true); }, 3000);
+                return;
+            }
+            try {
+                const waiting = await pendingTurns(owner, conversation.id);
+                if (controller.signal.aborted) return;
+                if (!force && !waiting.length) {
+                    setRecovering(false);
+                    setSyncStatus((current.current.persisted_version ?? 0) >= current.current.version
+                        ? 'Histórico sincronizado.' : 'Histórico protegido. Sincronizando em segundo plano.');
+                    return;
+                }
+                const latest = await api.conversation(conversation.id, { signal: controller.signal });
+                if (controller.signal.aborted) return;
+                await acknowledgeTurns(owner, conversation.id, latest.persisted_version ?? -1);
+                if (latest.version > current.current.version) {
+                    current.current = latest;
+                    const last = latest.messages?.at(-1);
+                    const playback = last?.role === 'assistant' ? play(last, true) : null;
+                    onUpdate(latest);
+                    await playback;
+                }
+                const entries = await pendingTurns(owner, conversation.id);
+                if (controller.signal.aborted) return;
+                const unsent = entries.find(entry => !entry.result);
+                if (unsent && !busyRef.current) {
+                    durablePending.current = unsent;
+                    await sendDurable(unsent.action, unsent.text, unsent.audio, true);
+                } else {
+                    setSyncStatus(entries.length ? 'Histórico aguardando sincronização.' : 'Histórico sincronizado.');
+                }
+                if (entries.length && checks < 5) {
+                    clearTimeout(timer);
+                    timer = setTimeout(() => { checks++; void recover(true); }, [3000, 10000, 30000, 60000, 120000][checks]);
+                }
+            } catch {
+                // Keep the durable outbox. A future online/open event recovers it;
+                // unrelated synchronization errors must not interrupt speech.
+                if (!controller.signal.aborted) setSyncStatus('Envios protegidos neste navegador. A sincronização será retomada.');
+            } finally { if (!controller.signal.aborted) setRecovering(false); }
+        };
+        const online = () => { checks = 0; void recover(true); };
+        const unsubscribe = watchConversation((otherOwner, cid) => {
+            if (owner === otherOwner && cid === conversation.id) void recover(true);
+        });
+        window.addEventListener('online', online);
+        window.addEventListener('focus', online);
+        void recover();
+        return () => { controller.abort(); clearTimeout(timer); unsubscribe();
+            window.removeEventListener('online', online); window.removeEventListener('focus', online); };
+        // The lifetime belongs to this account/conversation, not each new reply.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [conversation.id, conversation.owner_id, conversation.async_conversation]);
 
     async function requestWithRecovery<T>(request: (remaining: number) => Promise<T>, deadline: number, signal: AbortSignal): Promise<T> {
         let retriedTransport = false;
@@ -147,12 +226,12 @@ export function useConversationViewModel(
             try {
                 return await request(remaining);
             } catch (error) {
-                if (signal.aborted || attempt >= 5 || !(error instanceof ApiError)) throw error;
+                if (signal.aborted || attempt >= (current.current.async_conversation ? 16 : 5) || !(error instanceof ApiError)) throw error;
                 if (!error.retryAfter) {
                     if (retriedTransport || !error.retryable) throw error;
                     retriedTransport = true;
                 }
-                const delay = Math.max(error.retryAfter * 1000, 750 * 2 ** attempt);
+                const delay = Math.max(error.retryAfter * 1000, Math.min(15000, 750 * 2 ** attempt));
                 if (performance.now() + delay >= deadline) throw error;
                 await waitToRetry(delay, signal);
             }
@@ -177,7 +256,7 @@ export function useConversationViewModel(
     }, []);
 
     useEffect(() => {
-        if (state !== 'playing') return;
+        if (state !== 'playing' || browserAudio.current) return;
         let lastUpdate = Number.NEGATIVE_INFINITY;
         const update = (time: number) => {
             if (time - lastUpdate >= 32) {
@@ -191,7 +270,13 @@ export function useConversationViewModel(
     }, [state, syncPlayback]);
 
     function pauseAudio() {
-        if (!audio.current || busyRef.current || recording.hasDraft()) return;
+        if (busyRef.current || recording.hasDraft()) return;
+        if (browserAudio.current) {
+            setState('paused');
+            browserAudio.current.player.pause();
+            return;
+        }
+        if (!audio.current) return;
         audio.current.pause();
         syncPlayback();
         setState('paused');
@@ -235,6 +320,12 @@ export function useConversationViewModel(
     }
 
     async function continueAudio() {
+        if (browserAudio.current && !busyRef.current && !recording.hasDraft()) {
+            setError('');
+            setState(browserAudio.current.player.started ? 'playing' : 'voicing');
+            browserAudio.current.player.resume();
+            return;
+        }
         const player = audio.current;
         if (!player || busyRef.current || recording.hasDraft()) return;
         await startPlayback(player);
@@ -244,6 +335,15 @@ export function useConversationViewModel(
         const player = audio.current;
         const speech = activeSpeech.current;
         if (busyRef.current || recording.hasDraft()) return;
+        if (browserAudio.current && state !== 'error') {
+            setRevealed('');
+            setProgress(0);
+            setError('');
+            setState('voicing');
+            busyRef.current = true;
+            browserAudio.current.player.restart();
+            return;
+        }
         if (!player || !speech || state === 'error') {
             if (state === 'error') stopAudio();
             await play();
@@ -370,11 +470,11 @@ export function useConversationViewModel(
         }
     }
 
-    async function play(message = lastMessage, newReply = false, deadline = performance.now() + 75_000, interaction?: string) {
+    async function play(message = lastMessage, newReply = false, deadline = performance.now() + 75_000, interaction?: string, skipBrowser = false) {
         if (!message || busyRef.current || recording.hasDraft()) return;
         const key = JSON.stringify([message.id, message.revision, message.content,
             conversation.language, conversation.snapshot.voice, conversation.level, conversation.voice_version]);
-        if (audio.current && activeSpeech.current?.key === key && state !== 'error') {
+        if ((audio.current && activeSpeech.current?.key === key || browserAudio.current?.key === key) && state !== 'error') {
             await restartAudio();
             return;
         }
@@ -391,6 +491,75 @@ export function useConversationViewModel(
         setRevealed('');
         setProgress(0);
         try {
+            const native = skipBrowser ? null : await prepareBrowserSpeech(conversation.language, controller.signal);
+            if (!alive.current || delivery.current !== controller) return;
+            if (native) {
+                if (current.current.async_conversation && message.native_speech === false) {
+                    failSpeech(message.content, 'Esta resposta não está liberada para leitura. Você pode continuar por texto.');
+                    return;
+                }
+                if ((!current.current.async_conversation || message.native_speech === undefined) && !browserApprovals.current.has(key)) {
+                    const approved = await requestWithRecovery(remaining => api.authorizeBrowserSpeech(
+                        conversation.id, message.id, message.revision,
+                        { timeout: Math.min(remaining, 65_000), signal: controller.signal, interaction },
+                    ), deadline, controller.signal);
+                    if (!alive.current || delivery.current !== controller) return;
+                    if (approved.text !== message.content || approved.revision !== message.revision ||
+                            approved.language !== conversation.language || approved.level !== conversation.level) {
+                        throw new ApiError('A resposta mudou. Recarregue a conversa para ouvi-la.', 409);
+                    }
+                    const approvals = browserApprovals.current;
+                    approvals.add(key);
+                    while (approvals.size > 3) approvals.delete(approvals.values().next().value!);
+                }
+                let player: BrowserSpeech;
+                let started = false;
+                const active = () => alive.current && delivery.current === controller && browserAudio.current?.player === player;
+                player = native(message.content, conversation.level, {
+                    start: () => {
+                        if (!active()) return;
+                        if (!started && newReply) playbackMark('marai:speech-playing');
+                        started = true;
+                        busyRef.current = false;
+                        setError('');
+                        setState('playing');
+                    },
+                    progress: end => {
+                        if (!active()) return;
+                        setRevealed(message.content.slice(0, end));
+                        setProgress(end / message.content.length);
+                    },
+                    end: () => {
+                        if (!active()) return;
+                        busyRef.current = false;
+                        setRevealed(message.content);
+                        setProgress(1);
+                        setPendingReplyId(null);
+                        setState('idle');
+                    },
+                    error: (code, spoken) => {
+                        if (!active()) return;
+                        busyRef.current = false;
+                        if (code === 'not-allowed' && !spoken) {
+                            setState('paused');
+                            setError('Clique em Continuar para iniciar a reprodução do áudio.');
+                        } else if (!spoken && !current.current.async_conversation && !current.current.native_voice_only) {
+                            browserAudio.current = null;
+                            player.cancel();
+                            void play(message, newReply, deadline, interaction, true);
+                        } else {
+                            failSpeech(message.content, 'A leitura foi interrompida. Tente ouvir novamente.');
+                        }
+                    },
+                });
+                browserAudio.current = { key, player };
+                player.start();
+                return;
+            }
+            if (current.current.async_conversation || current.current.native_voice_only) {
+                failSpeech(message.content, 'A voz deste idioma não está disponível no navegador. Você pode continuar por texto.');
+                return;
+            }
             const cached = replay.current.get(key);
             if (cached) {
                 await playBlob(cached, message, key, newReply);
@@ -426,7 +595,63 @@ export function useConversationViewModel(
         }
     }
 
+    async function sendDurable(action: Pending['action'], content: string, blob?: Blob, retry = false) {
+        if (busyRef.current || !current.current.owner_id) return;
+        if (current.current.awaiting_user && action !== 'message') return;
+        if (durablePending.current && !retry) {
+            setError('Há um envio pendente. Use Tentar novamente para recuperá-lo antes de continuar.');
+            setState('error'); setRetryKind('turn'); return;
+        }
+        busyRef.current = true;
+        stopAudio();
+        setState(blob ? 'uploading' : 'thinking');
+        setError(''); setRetryKind(null);
+        const signal = lifetime.current.signal;
+        const deadline = performance.now() + INTERACTION_MS;
+        playbackMark('marai:interaction-start');
+        try {
+            let operation = retry ? durablePending.current : null;
+            if (!operation) operation = makeTurn(current.current.owner_id, conversation.id,
+                crypto.randomUUID(), action, content, current.current.version, blob);
+            durablePending.current = operation;
+            await putTurn(operation);
+            setSyncStatus('Envio protegido. Aguardando confirmação do histórico.');
+            const incoming = await requestWithRecovery(remaining => deliverTurn(operation!, signal, Math.min(remaining, 190000)), deadline, signal);
+            if (!alive.current) return;
+            const result = incoming.version >= current.current.version ? mergeTurn(current.current, incoming) : current.current;
+            current.current = result;
+            durablePending.current = null;
+            failedAudio.current = null;
+            recording.discard();
+            setText('');
+            busyRef.current = false;
+            const last = result.messages?.at(-1);
+            const playback = last?.role === 'assistant' ? play(last, true, deadline, operation.id) : null;
+            onUpdate(result);
+            setSyncStatus((result.persisted_version ?? 0) >= result.version ? 'Histórico sincronizado.' : 'Histórico protegido. Sincronizando em segundo plano.');
+            await playback;
+        } catch (error) {
+            if (!alive.current) return;
+            if (error instanceof ApiError && durablePending.current && (
+                [413, 415, 422].includes(error.status) || error.status === 409 && !error.retryAfter && action !== 'message')) {
+                try {
+                    // Only definitive rejection: uncertain network outcomes stay
+                    // recoverable under their original operation identifier.
+                    await discardRejectedTurn(durablePending.current);
+                    durablePending.current = null;
+                    if (error.status === 409) {
+                        const latest = await api.conversation(conversation.id, { signal });
+                        if (alive.current) { current.current = latest; onUpdate(latest); }
+                    }
+                } catch { /* Keep the original error and input available. */ }
+            }
+            setError((error as Error).message);
+            setState('error'); setRetryKind(durablePending.current ? 'turn' : null);
+        } finally { busyRef.current = false; }
+    }
+
     async function send(action: Pending['action'], content = '', retry = false, deadline = performance.now() + INTERACTION_MS, audioInteraction?: string) {
+        if (current.current.async_conversation) return sendDurable(action, content, undefined, retry);
         if (current.current.awaiting_user && action !== 'message') return;
         if (busyRef.current || recording.hasDraft()) return;
         busyRef.current = true;
@@ -491,6 +716,7 @@ export function useConversationViewModel(
     }
 
     async function upload(blob: Blob) {
+        if (current.current.async_conversation) return sendDurable('message', '', blob);
         if (busyRef.current) return;
         busyRef.current = true;
         setState('uploading');
@@ -559,20 +785,22 @@ export function useConversationViewModel(
     }
 
     async function toggleAudio() {
-        if (state === 'playing' && audio.current) pauseAudio();
-        else if (state === 'paused' && audio.current) await continueAudio();
-        else if (audio.current && activeSpeech.current) await restartAudio();
+        if (state === 'playing' && (audio.current || browserAudio.current)) pauseAudio();
+        else if (state === 'paused' && (audio.current || browserAudio.current)) await continueAudio();
+        else if (audio.current && activeSpeech.current || browserAudio.current) await restartAudio();
         else await play();
     }
     async function retry() {
         if (retryKind === 'voice') await play(speechMessage ?? lastMessage);
+        else if (durablePending.current) await sendDurable(durablePending.current.action, durablePending.current.text, durablePending.current.audio, true);
         else if (retryKind === 'upload' && failedAudio.current) await upload(failedAudio.current);
         else if (pending.current) await send(pending.current.action, pending.current.text, true);
     }
 
     // A historical replay must show that message's text, rather than the latest reply.
-    const displayText = speechMessage ? revealed : (lastMessage?.content ?? '');
+    const displayText = recovering ? '' : speechMessage ? revealed : (lastMessage?.content ?? '');
     return {
+        syncStatus,
         state: displayState,
         error: error || recording.error,
         text,
@@ -585,7 +813,7 @@ export function useConversationViewModel(
         sendRecording,
         displayText,
         playbackText: speechMessage?.content || lastMessage?.content || '',
-        pendingReplyId,
+        pendingReplyId: recovering && lastMessage ? lastMessage.id : pendingReplyId,
         progress,
         busy,
         lastMessage,

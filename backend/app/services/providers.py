@@ -20,11 +20,13 @@ from ..diagnostics import count, stage
 
 
 _CLIENT = ContextVar("llm_client", default=None)
+_AUDIO = ContextVar("llm_audio", default=None)
 _OUTPUT_TOKENS = {
     "general": (1800, 2200),
     "moderation": (256, 768),
     "generation": (768, 1280),
     "summary": (1800, 2200),
+    "turn": (3000, 3200),
 }
 
 
@@ -56,6 +58,11 @@ class ProviderError(Exception):
     def __init__(self, status, delay=0):
         self.status = status
         self.delay = delay
+
+
+class AudioFallback(HTTPException):
+    def __init__(self):
+        super().__init__(503, "Não há uma rota de áudio direto disponível.")
 
 
 class Providers:
@@ -94,6 +101,8 @@ class Providers:
                 ],
                 "generationConfig": generation,
             }
+            if (audio := _AUDIO.get()) is not None:
+                body["contents"][-1]["parts"].append({"inlineData": {k: audio[k] for k in ("mimeType", "data")}})
         else:
             url = "https://api.groq.com/openai/v1/chat/completions"
             headers = {"Authorization": f"Bearer {credential}"}
@@ -106,8 +115,8 @@ class Providers:
             if name == "openrouter":
                 url = "https://openrouter.ai/api/v1/chat/completions"
                 body["provider"] = {"max_price": {"prompt": 0, "completion": 0}, "data_collection": "deny"}
-            if model in ("openai/gpt-oss-120b", "openai/gpt-oss-20b"):
-                body.update(reasoning_effort="low", reasoning_format="hidden")
+            if name == "groq" and model in ("openai/gpt-oss-120b", "openai/gpt-oss-20b"):
+                body.update(reasoning_effort="low", include_reasoning=False)
             if json_mode:
                 body["response_format"] = {"type": "json_object"}
 
@@ -165,18 +174,31 @@ class Providers:
     async def _complete(self, client, system, messages, json_mode, temperature, purpose):
         preferred = getattr(settings, f"{purpose}_provider", settings.generation_provider)
         other = "groq" if preferred == "gemini" else "gemini"
-        models = self._models(purpose)
+        models = self._models("generation" if purpose == "turn" else purpose)
         quota_delays = []
         models["openrouter"] = "openrouter/free"
-        routes = [(name, credential, True) for name in ("gemini", "groq", "openrouter")
+        audio_only = _AUDIO.get() is not None
+        if audio_only and models["gemini"] not in settings.multimodal_audio_models:
+            raise AudioFallback()
+        personal_names = ("gemini",) if audio_only else ("gemini", "groq", "openrouter")
+        routes = [(name, credential, True) for name in personal_names
                   if (credential := personal(name))]
         own_keys = {key for _, key, _ in routes}
-        shared = [(name, key, False) for name in (preferred, other, "openrouter")
+        shared_names = ("gemini",) if audio_only else (preferred, other, "openrouter")
+        shared = [(name, key, False) for name in shared_names
                   if (key := getattr(settings, name + "_api_key")) and key not in own_keys]
         def shared_routes():
+            if audio_only and (personal("groq") or personal("openrouter")):
+                # Keep personal text-provider priority. Transcribe once rather
+                # than spending shared Gemini capacity ahead of a personal key.
+                return
             yield from rank_shared(shared, models)
         estimate = sum(len(m["content"].encode()) + 8 for m in messages) + len(system.encode()) + max(_OUTPUT_TOKENS[purpose])
+        if (audio := _AUDIO.get()) is not None:
+            estimate += ceil(audio["seconds"] * 32)
         for name, credential, individual in chain(routes, shared_routes()):
+            if _AUDIO.get() is not None and (name != "gemini" or models[name] not in settings.multimodal_audio_models):
+                continue
             key = (name, models[name], sha256(credential.encode()).digest())
             until, previous_status = self.unavailable_until.get(key, (0, 0))
             remaining = until - monotonic()
@@ -199,7 +221,15 @@ class Providers:
                 status = failure.status if isinstance(failure, ProviderError) else 503
                 delay = failure.delay if isinstance(failure, ProviderError) else 0
                 count(f"failures.{purpose}.{name}.{status}")
-                if status in (400, 403, 451):
+                if _AUDIO.get() is not None and (isinstance(failure, (httpx.HTTPError, TimeoutError)) or status == 502):
+                    # Delivery may already have reached the model. Do not send
+                    # the same audio through STT + generation after an unknown outcome.
+                    raise HTTPException(503, "O envio foi interrompido. Sua gravação pode ser enviada novamente.") from None
+                if status == 400:
+                    # A malformed provider request is not a content moderation
+                    # decision. Fail closed without retrying it through another API.
+                    raise HTTPException(503, "Não foi possível processar a solicitação com a configuração atual da IA.") from None
+                if status in (403, 451):
                     raise HTTPException(403, "O serviço recusou esta solicitação.") from None
                 if individual and isinstance(failure, (TimeoutError, httpx.ReadTimeout, httpx.ReadError)):
                     raise HTTPException(503, "A resposta foi interrompida. Tente novamente.") from None
@@ -217,6 +247,8 @@ class Providers:
                 self.probing.discard(key)
             if name == preferred:
                 count(f"fallback.{purpose}")
+        if _AUDIO.get() is not None:
+            raise AudioFallback()
         if quota_delays:
             raise HTTPException(503, "Os provedores de IA estão no limite de uso. Aguarde e tente novamente.",
                                 headers={"Retry-After": str(min(quota_delays))})
@@ -231,6 +263,13 @@ class Providers:
 
     async def json(self, system, messages, *, temperature=0.85, purpose="general"):
         return await self.complete(system + "\nReturn ONLY a valid JSON object.", messages, True, temperature, purpose=purpose)
+
+    async def audio_json(self, system, messages, audio):
+        token = _AUDIO.set(audio)
+        try:
+            return await self.json(system, messages, purpose="turn")
+        finally:
+            _AUDIO.reset(token)
 
 
 providers = Providers()

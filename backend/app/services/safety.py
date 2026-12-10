@@ -280,6 +280,14 @@ def speech_approval(message_id, revision, text, allowed):
     return _approval("standalone speech" if allowed else "blocked standalone speech", message_id, revision, text)
 
 
+def combined_speech_approval(message_id, revision, text, allowed):
+    # A combined decision is not an independent classifier decision. Version
+    # and bind it separately; never fabricate legacy persona/memory approvals.
+    data = ["combined-turn-v1", POLICY_VERSION, providers._models("generation"),
+            "openrouter/free", message_id, revision, text, allowed]
+    return sha256(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
+
+
 async def assess_reply(text, history):
     if locally_blocked(text):
         return True, True

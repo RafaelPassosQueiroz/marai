@@ -62,6 +62,23 @@ class PasswordKdf(DurableObject):
 
 
 class Default(WorkerEntrypoint):
+    async def queue(self, batch, env=None, ctx=None):
+        from app.services.conversation_journal import persist_conversation
+        import json
+        for message in batch.messages:
+            body = message.body
+            if hasattr(body, "to_py"):
+                body = body.to_py()
+            if isinstance(body, str):
+                body = json.loads(body)
+            try:
+                await persist_conversation({"env": self.env}, body["conversation_id"], body["owner"])
+                message.ack()
+            except Exception:
+                # The durable journal outlives the Queue's 24h retention.
+                # Do not log private payloads or database exceptions/parameters.
+                message.retry()
+
     async def fetch(self, request):
         if isinstance(request, Request):
             request = request.js_object

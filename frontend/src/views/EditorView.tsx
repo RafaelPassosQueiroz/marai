@@ -39,6 +39,7 @@ export function EditorView({
         window.scrollTo({ top: 0, left: 0, behavior: reduced ? 'auto' : 'smooth' });
     }, [step]);
     const a = c.appearance;
+    const randomLabel = step === 1 ? 'Variar aparência' : 'Variar personalidade e identidade';
     return (
         <main
             className={`editor-page ${step === 1 ? 'customizing-avatar' : ''}`}
@@ -57,9 +58,9 @@ export function EditorView({
                         : 'Dê vida à sua próxima conversa.'}
                 </h1>
                 <p>Um pouco de imaginação. Um amigo do seu jeito.</p>
-                {step > 0 && <button className="button surprise" disabled={busy} onClick={vm.surprise}>
+                {step > 0 && <button className="button surprise" disabled={busy} onClick={vm.randomizeCurrentStep}>
                     {busy ? <LoaderCircle className="spin" size={17} /> : <Dices size={17} />}
-                    Personalização aleatória
+                    {randomLabel}
                 </button>}
             </div>
             <nav className="steps" aria-label="Etapas de criação">
@@ -106,11 +107,11 @@ export function EditorView({
                     {step > 0 && (
                         <button
                             className="shuffle-button"
-                            aria-label="Variar aparência"
-                            onClick={vm.randomAppearance}
+                            aria-label={randomLabel}
+                            onClick={vm.randomizeCurrentStep}
                             disabled={busy}
                         >
-                            <Shuffle size={17} /> Variar aparência
+                            <Shuffle size={17} /> {randomLabel}
                         </button>
                     )}
                 </section>

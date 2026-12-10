@@ -39,7 +39,7 @@ const tutorials = {
     ]},
 };
 const descriptions = { gemini: 'Recomendado para conversação. Requer uma conta Google elegível para maiores de 18 anos.',
-    groq: 'Conversação e transcrição de áudio.', speechify: 'Geração da voz dos personagens.',
+    groq: 'Conversação e transcrição de áudio.', speechify: 'Alternativa de voz quando o navegador não oferecer uma voz compatível. A voz do navegador é usada primeiro.',
     openrouter: 'Conecte sua conta com uma chave de API pessoal. O Marai solicita apenas modelos gratuitos.' };
 
 export function PersonalAI({ enabled }: { enabled: boolean }) {
@@ -75,6 +75,7 @@ export function PersonalAI({ enabled }: { enabled: boolean }) {
         } finally { setBusy(false); }
     }
     function serviceLabel(service: 'chat' | 'voice' | 'transcription') {
+        if (service === 'voice') return 'Voz do navegador';
         const selected = status?.selected?.[service];
         if (selected === 'shared') return 'IA padrão do Marai';
         return selected && selected in names ? names[selected as Provider] + ' pessoal' : 'indisponível';

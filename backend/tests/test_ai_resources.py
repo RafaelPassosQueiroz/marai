@@ -253,6 +253,63 @@ def test_openrouter_price_and_data_constraints():
     assert asyncio.run(run()) == "test"
 
 
+@pytest.mark.parametrize("model", ["openai/gpt-oss-120b", "openai/gpt-oss-20b"])
+@pytest.mark.parametrize("purpose", ["generation", "moderation", "summary"])
+def test_groq_gpt_oss_uses_supported_reasoning_parameters(model, purpose):
+    json_mode = purpose == "moderation"
+    answer = {"blocked": False} if json_mode else "Simulated approved answer"
+
+    def respond(request):
+        body = json.loads(request.content)
+        # Simulate the documented GPT-OSS contract, not a permissive provider.
+        if "reasoning_format" in body:
+            return httpx.Response(400, json={"error": {"type": "invalid_request_error"}})
+        assert body["model"] == model
+        assert body["reasoning_effort"] == "low"
+        assert body["include_reasoning"] is False
+        assert body["messages"][0] == {"role": "system", "content": "simulated-system"}
+        assert body["messages"][1]["content"] == "simulated-message"
+        if json_mode:
+            assert body["response_format"] == {"type": "json_object"}
+        return httpx.Response(200, json={"choices": [{"finish_reason": "stop", "message": {
+            "content": json.dumps(answer) if json_mode else answer,
+        }}], "usage": {"prompt_tokens": 8, "completion_tokens": 5}})
+
+    async def run():
+        usage = {}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            result = await Providers()._call(client, "groq", model, purpose, "simulated-system",
+                [{"role": "user", "content": "simulated-message"}], json_mode, 0, "simulated-key", usage)
+        assert usage["tokens"] == 13
+        return result
+
+    assert asyncio.run(run()) == answer
+
+
+@pytest.mark.parametrize("status,expected", [(400, 503), (403, 403), (451, 403)])
+def test_rejected_http_requests_do_not_bypass_provider_restrictions(monkeypatch, status, expected):
+    monkeypatch.setattr(settings, "gemini_api_key", "simulated-a")
+    monkeypatch.setattr(settings, "groq_api_key", "simulated-b")
+    monkeypatch.setattr(settings, "generation_provider", "gemini")
+    requests = []
+
+    def respond(request):
+        requests.append(request.url.host)
+        return httpx.Response(status, json={"error": {"message": "private-provider-detail"}})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            await Providers()._complete(client, "test", [], False, 0, "generation")
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(run())
+    assert error.value.status_code == expected
+    assert "private-provider-detail" not in str(error.value.detail)
+    if status == 400:
+        assert "configuração" in error.value.detail
+    assert requests == ["generativelanguage.googleapis.com"]
+
+
 def test_speechify_catalogue_pagination(monkeypatch):
     from app.services.speechify import VOICES
     ids = [v for _, m, f in VOICES.values() for v in (m, f)]

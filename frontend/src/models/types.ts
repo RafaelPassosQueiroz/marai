@@ -67,6 +67,7 @@ export interface Character {
     voice: 'male' | 'female';
 }
 export interface Message {
+    native_speech?: boolean;
     id: string;
     role: 'user' | 'assistant';
     content: string;
@@ -80,6 +81,10 @@ export interface MessagePage {
     history_before: number | null;
 }
 export interface Conversation {
+    async_conversation?: boolean;
+    native_voice_only?: boolean;
+    owner_id?: string;
+    persisted_version?: number;
     id: string;
     title: string;
     character_id: string;

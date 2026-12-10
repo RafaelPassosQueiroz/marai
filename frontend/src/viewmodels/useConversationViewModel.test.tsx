@@ -6,9 +6,13 @@ import { useConversationViewModel } from './useConversationViewModel';
 import { api, ApiError } from '../services/api';
 import { defaultCharacter } from '../models/catalog';
 import type { Conversation } from '../models/types';
+import { prepareBrowserSpeech, type BrowserSpeechEvents } from '../services/browserSpeech';
+import * as outbox from '../services/conversationOutbox';
+
+vi.mock('../services/browserSpeech', () => ({ prepareBrowserSpeech: vi.fn() }));
 
 vi.mock('../services/api', async (importOriginal) => ({
-    api: { transcribe: vi.fn(), turn: vi.fn(), speech: vi.fn(), conversation: vi.fn() },
+    api: { transcribe: vi.fn(), turn: vi.fn(), speech: vi.fn(), authorizeBrowserSpeech: vi.fn(), conversation: vi.fn() },
     ApiError: (await importOriginal<typeof import('../services/api')>()).ApiError,
 }));
 
@@ -73,6 +77,7 @@ function Harness() {
 beforeEach(async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     vi.clearAllMocks();
+    vi.mocked(prepareBrowserSpeech).mockResolvedValue(null);
     activeConversation = conversation;
     Recorder.instances = [];
     stopTrack = vi.fn();
@@ -112,10 +117,216 @@ beforeEach(async () => {
     });
 });
 
+describe('native browser voice', () => {
+    const message = { id: 'native-reply', role: 'assistant' as const, content: 'Hello friend.', revision: 0, created_at: '' };
+
+    function native() {
+        let events!: BrowserSpeechEvents;
+        let began = false;
+        const player = {
+            get started() { return began; },
+            start: vi.fn(), pause: vi.fn(), resume: vi.fn(),
+            restart: vi.fn(() => { began = false; }), cancel: vi.fn(),
+        };
+        vi.mocked(prepareBrowserSpeech).mockResolvedValue((_text, _level, callbacks) => {
+            events = callbacks;
+            return player;
+        });
+        vi.mocked(api.authorizeBrowserSpeech).mockResolvedValue({ text: message.content,
+            revision: 0, language: 'en', level: 'B1' });
+        return { player, get events() { return events; }, started: () => { began = true; events.start(); } };
+    }
+
+    it('uses native speech first, keeps text hidden until speech and never asks Speechify to synthesize', async () => {
+        const voice = native();
+        await act(async () => { await vm.play(message); });
+        expect(api.authorizeBrowserSpeech).toHaveBeenCalledTimes(1);
+        expect(api.authorizeBrowserSpeech).toHaveBeenCalledWith('local-test', message.id, 0, expect.any(Object));
+        expect(api.speech).not.toHaveBeenCalled();
+        expect(vm.state).toBe('voicing');
+        expect(vm.displayText).toBe('');
+        await act(async () => { voice.started(); voice.events.progress(5); });
+        expect(vm.state).toBe('playing');
+        expect(vm.displayText).toBe('Hello');
+        await act(async () => { vm.pauseAudio(); });
+        expect(vm.state).toBe('paused');
+        expect(voice.player.pause).toHaveBeenCalledTimes(1);
+        await act(async () => { await vm.continueAudio(); });
+        expect(vm.state).toBe('playing');
+        expect(voice.player.resume).toHaveBeenCalledTimes(1);
+        await act(async () => { await vm.restartAudio(); });
+        expect(vm.displayText).toBe('');
+        expect(vm.progress).toBe(0);
+        expect(voice.player.restart).toHaveBeenCalledTimes(1);
+        await act(async () => { voice.started(); voice.events.end(); });
+        expect(vm.displayText).toBe(message.content);
+        expect(vm.state).toBe('idle');
+        await act(async () => { await vm.play(message); });
+        expect(api.authorizeBrowserSpeech).toHaveBeenCalledTimes(1);
+        expect(api.speech).not.toHaveBeenCalled();
+    });
+
+    it('keeps a newly generated reply hidden until native playback reveals it', async () => {
+        const voice = native();
+        vi.mocked(api.authorizeBrowserSpeech).mockResolvedValue({ text: 'Which music do you like?',
+            revision: 0, language: 'en', level: 'B1' });
+        await act(async () => { await vm.send('message', 'I enjoy music.'); });
+        expect(updateConversation).toHaveBeenCalledTimes(1);
+        expect(vm.pendingReplyId).toBe('ai-message');
+        expect(vm.displayText).toBe('');
+        await act(async () => { voice.started(); voice.events.progress(5); });
+        expect(vm.displayText).toBe('Which');
+        expect(vm.displayText).not.toContain('music');
+        await act(async () => { voice.events.end(); });
+        expect(vm.displayText).toBe('Which music do you like?');
+        expect(vm.pendingReplyId).toBeNull();
+        expect(api.speech).not.toHaveBeenCalled();
+    });
+
+    it('does not read content rejected by the backend or bypass its approval with Speechify', async () => {
+        const voice = native();
+        vi.mocked(api.authorizeBrowserSpeech).mockRejectedValue(new ApiError('Not allowed.', 422));
+        await act(async () => { await vm.play(message); });
+        expect(vm.state).toBe('error');
+        expect(vm.error).toBe('Not allowed.');
+        expect(voice.player.start).not.toHaveBeenCalled();
+        expect(api.speech).not.toHaveBeenCalled();
+    });
+
+    it('falls back once when native speech fails before starting and preserves the saved text', async () => {
+        const voice = native();
+        await act(async () => { await vm.play(message); });
+        await act(async () => { voice.events.error('synthesis-unavailable', false); });
+        expect(voice.player.cancel).toHaveBeenCalledTimes(1);
+        expect(prepareBrowserSpeech).toHaveBeenCalledTimes(1);
+        expect(api.speech).toHaveBeenCalledTimes(1);
+        expect(vm.state).toBe('error');
+        expect(vm.displayText).toBe(message.content);
+    });
+
+    it('does not duplicate partially spoken audio when the native engine fails', async () => {
+        const voice = native();
+        await act(async () => { await vm.play(message); });
+        await act(async () => { voice.started(); voice.events.progress(5); voice.events.error('interrupted', true); });
+        expect(vm.state).toBe('error');
+        expect(vm.displayText).toBe(message.content);
+        expect(api.speech).not.toHaveBeenCalled();
+        await act(async () => { voice.events.end(); });
+        expect(vm.state).toBe('error');
+    });
+
+    it('offers continuation after blocked autoplay without generating a second audio', async () => {
+        const voice = native();
+        await act(async () => { await vm.play(message); });
+        await act(async () => { voice.events.error('not-allowed', false); });
+        expect(vm.state).toBe('paused');
+        expect(vm.error).toContain('Continuar');
+        await act(async () => { await vm.continueAudio(); voice.started(); });
+        expect(vm.state).toBe('playing');
+        expect(vm.error).toBe('');
+        expect(api.speech).not.toHaveBeenCalled();
+    });
+
+    it('rejects a stale approval and reauthorizes a new message revision', async () => {
+        const voice = native();
+        const revised = { ...message, revision: 1 };
+        await act(async () => { await vm.play(revised); });
+        expect(voice.player.start).not.toHaveBeenCalled();
+        expect(vm.error).toContain('resposta mudou');
+        vi.mocked(api.authorizeBrowserSpeech).mockResolvedValue({ text: message.content,
+            revision: 1, language: 'en', level: 'B1' });
+        await act(async () => { await vm.play(revised); });
+        expect(voice.player.start).toHaveBeenCalledTimes(1);
+        expect(api.authorizeBrowserSpeech).toHaveBeenCalledTimes(2);
+        expect(api.speech).not.toHaveBeenCalled();
+    });
+
+    it('cancels native speech before recording and ignores its late events', async () => {
+        const voice = native();
+        await act(async () => { await vm.play(message); voice.started(); voice.events.progress(5); });
+        await act(async () => { await vm.restartRecording(); });
+        expect(voice.player.cancel).toHaveBeenCalledTimes(1);
+        expect(vm.state).toBe('recording');
+        const text = vm.displayText;
+        await act(async () => { voice.events.progress(message.content.length); voice.events.end(); });
+        expect(vm.state).toBe('recording');
+        expect(vm.displayText).toBe(text);
+    });
+});
+
 afterEach(async () => {
     if (root) await act(async () => root.unmount());
     vi.unstubAllGlobals();
     vi.useRealTimers();
+    vi.restoreAllMocks();
+});
+
+describe('journal-first conversations', () => {
+    it('does not call Speechify while an old archive is preparing its memory', async () => {
+        activeConversation = { ...conversation, native_voice_only: true };
+        await act(async () => { root.render(<Harness />); });
+        await act(async () => { await vm.play({ id: 'archive', role: 'assistant', content: 'Hello friend.', revision: 0, created_at: '' }); });
+        expect(api.speech).not.toHaveBeenCalled();
+        expect(vm.displayText).toBe('Hello friend.');
+    });
+
+    async function setup() {
+        activeConversation = { ...conversation, async_conversation: true, owner_id: 'owner', persisted_version: 0 };
+        vi.mocked(api.conversation).mockResolvedValue(activeConversation);
+        vi.spyOn(outbox, 'pendingTurns').mockResolvedValue([]);
+        vi.spyOn(outbox, 'putTurn').mockResolvedValue();
+        vi.spyOn(outbox, 'acknowledgeTurns').mockResolvedValue();
+        vi.spyOn(outbox, 'watchConversation').mockReturnValue(() => {});
+        const result = { ...activeConversation, version: 1, messages: [{ id: 'new-reply', role: 'assistant' as const,
+            content: 'Hello friend.', revision: 0, created_at: '', native_speech: true }] };
+        vi.spyOn(outbox, 'deliverTurn').mockResolvedValue(result);
+        await act(async () => { root.render(<Harness />); });
+        return result;
+    }
+
+    it('updates immediately and speaks an approved reply without an authorization or TTS round trip', async () => {
+        await setup();
+        let events!: BrowserSpeechEvents;
+        const player = { started: false, start: vi.fn(), pause: vi.fn(), resume: vi.fn(), restart: vi.fn(), cancel: vi.fn() };
+        vi.mocked(prepareBrowserSpeech).mockResolvedValue((_text, _level, callbacks) => { events = callbacks; return player; });
+        await act(async () => { await vm.send('message', 'Hello'); });
+        expect(outbox.putTurn).toHaveBeenCalledTimes(1);
+        expect(outbox.deliverTurn).toHaveBeenCalledTimes(1);
+        expect(updateConversation).toHaveBeenCalledTimes(1);
+        expect(vm.pendingReplyId).toBe('new-reply');
+        expect(vm.displayText).toBe('');
+        expect(api.authorizeBrowserSpeech).not.toHaveBeenCalled();
+        expect(api.speech).not.toHaveBeenCalled();
+        await act(async () => { events.start(); events.progress(5); });
+        expect(vm.displayText).toBe('Hello');
+        expect(vm.syncStatus).toContain('Sincronizando');
+    });
+
+    it('sends a recording in the turn itself, without a separate transcription request', async () => {
+        await setup();
+        await act(async () => { await vm.microphone(); });
+        await act(async () => { await vm.microphone(); });
+        await act(async () => { await vm.sendRecording(); });
+        expect(outbox.deliverTurn).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(outbox.deliverTurn).mock.calls[0][0].audio).toBeInstanceOf(Blob);
+        expect(api.transcribe).not.toHaveBeenCalled();
+        expect(api.speech).not.toHaveBeenCalled();
+        expect(updateConversation).toHaveBeenCalledTimes(1);
+        expect(vm.displayText).toBe('Hello friend.');
+    });
+
+    it('retains a failed delivery and retries the same operation identifier', async () => {
+        await setup();
+        vi.mocked(outbox.deliverTurn).mockRejectedValueOnce(new ApiError('Provider unavailable', 503));
+        await act(async () => { await vm.send('message', 'Keep my message'); });
+        const id = vi.mocked(outbox.deliverTurn).mock.calls[0][0].id;
+        expect(updateConversation).not.toHaveBeenCalled();
+        expect(vm.state).toBe('error');
+        await act(async () => { await vm.retry(); });
+        expect(vi.mocked(outbox.deliverTurn).mock.calls[1][0].id).toBe(id);
+        expect(updateConversation).toHaveBeenCalledTimes(1);
+        expect(api.speech).not.toHaveBeenCalled();
+    });
 });
 
 describe('conversation playback and recording drafts', () => {

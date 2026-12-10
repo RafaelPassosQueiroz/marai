@@ -1338,6 +1338,99 @@ em {
     border-radius: 7px;
     color: #91a17f;
 }
+.home-community {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px;
+    margin-top: 32px;
+}
+.home-community-card {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 16px;
+    border: 1px solid #e0e8d9;
+    border-radius: 20px;
+    background: #fffefa;
+    text-align: left;
+}
+.home-community-card:hover:not(:disabled) {
+    background: #f4f8ef;
+    border-color: #cad9c1;
+}
+.home-community-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    width: 48px;
+    height: 48px;
+    border: 1px solid #dce6d1;
+    border-radius: 15px;
+    color: #648456;
+    background: #edf4e7;
+}
+.home-community-card > .home-community-icon {
+    width: 40px;
+    height: 40px;
+    border-radius: 13px;
+}
+.home-community-copy {
+    font-size: 14px;
+    line-height: 1.4;
+    font-weight: 650;
+}
+.home-community-card svg {
+    flex-shrink: 0;
+}
+.home-community-support {
+    background: #fff6f9;
+    border-color: #f0d3df;
+}
+.home-community-support .home-community-icon {
+    color: #963b60;
+    background: #fce8ef;
+    border-color: #efbfd1;
+}
+.home-community-support .home-community-icon svg {
+    fill: #f5aac5;
+}
+.home-community-support:hover:not(:disabled) {
+    background: #fce8ef;
+    border-color: #efbfd1;
+}
+.suggestions-contact {
+    display: flex;
+    align-items: center;
+    gap: 13px;
+}
+.suggestions-contact > div {
+    min-width: 0;
+}
+.suggestions-contact strong {
+    display: block;
+    font-size: 15px;
+    overflow-wrap: anywhere;
+}
+.suggestions-contact > div > span,
+.suggestions-link-note {
+    display: block;
+    margin-top: 5px;
+    font-size: 12px;
+    line-height: 1.6;
+    color: var(--muted);
+}
+.suggestions-link-note {
+    margin-top: 10px;
+    text-align: center;
+}
+@media (max-width: 640px) {
+    .home-community {
+        grid-template-columns: 1fr;
+        gap: 14px;
+    }
+}
 .page-footer {
     display: flex;
     justify-content: space-between;
