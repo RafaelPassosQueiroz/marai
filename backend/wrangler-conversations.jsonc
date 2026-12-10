@@ -6,9 +6,14 @@
   "workers_dev": false,
   "preview_urls": false,
   "durable_objects": { "bindings": [
-    { "name": "CONVERSATIONS", "class_name": "ConversationJournal" }
+    { "name": "CONVERSATIONS", "class_name": "ConversationJournal" },
+    { "name": "ACCOUNT_STATE", "class_name": "AccountState" },
+    { "name": "AI_CAPACITY", "class_name": "AiCapacity" }
   ] },
-  "migrations": [ { "tag": "conversation-journal-v1", "new_sqlite_classes": ["ConversationJournal"] } ],
+  "migrations": [
+    { "tag": "conversation-journal-v1", "new_sqlite_classes": ["ConversationJournal"] },
+    { "tag": "ai-authority-v1", "new_sqlite_classes": ["AccountState", "AiCapacity"] }
+  ],
   "queues": { "producers": [
     { "binding": "CONVERSATION_WRITES", "queue": "marai-conversation-writes" }
   ] },

@@ -61,6 +61,12 @@ async def get_conversation(
     db: DBSession = Depends(get_db),
     limit: int | None = Query(None, ge=1, le=HISTORY_LIMIT),
 ):
+    if settings.async_conversations and request.scope.get('marai_account'):
+        owner = user.id
+        db.rollback()
+        cached = await journal(request.scope, conversation_id, owner, 'head')
+        if not cached.get('missing'):
+            return cached['view']
     conv = own_conversation(db, user, conversation_id)
     if settings.async_conversations:
         owner = user.id

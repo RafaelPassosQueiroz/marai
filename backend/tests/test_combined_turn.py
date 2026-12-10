@@ -45,7 +45,7 @@ def test_one_combined_call_preserves_language_level_persona_and_action(monkeypat
     assert len(calls) == 1 and calls[0][2]["purpose"] == "turn"
     assert f"CEFR {level}" in calls[0][0] and "Sam" in calls[0][0]
     assert len(calls[0][1]) == 41
-    assert "Earlier conversation about music." in calls[0][0]
+    assert json.loads(calls[0][1][-1]['content'])['factual_memory'] == 'Earlier conversation about music.'
     assert json.loads(calls[0][1][-1]["content"])["memory_update_through"] == 980
 
 

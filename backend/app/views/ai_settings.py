@@ -16,6 +16,7 @@ from ..database import get_db
 from ..models import AiCapacity, AiCredential, Session, User, uid
 from ..security import current_user, rate_limit, session_digest
 from ..services.ai_resources import cryptor, quota_identity, seal, unseal
+from ..services.durable_resources import account_change
 
 router = APIRouter(prefix="/api/my-ai")
 Provider = Literal["gemini", "groq", "speechify", "openrouter"]
@@ -42,11 +43,13 @@ def save(db, owner, digest, provider, key):
 
 
 @router.get("")
-async def status(user: User = Depends(current_user), db: DB = Depends(get_db)):
+async def status(request: Request, user: User = Depends(current_user), db: DB = Depends(get_db)):
     rows = list(db.scalars(select(AiCredential).where(
         AiCredential.user_id == user.id, func.now().is_not(None)))) if settings.ai_keyring else []
     disabled = {r.provider for r in rows if r.disabled}
-    own = {r.provider: unseal(user.id, r.provider, r.version, r.sealed) for r in rows if not r.disabled}
+    if hasattr(request.state, 'authority_keys'):
+        disabled.update(r.provider for r in rows if r.provider not in request.state.authority_keys)
+    own = {r.provider: unseal(user.id, r.provider, r.version, r.sealed) for r in rows if r.provider not in disabled}
     config = json.loads(settings.ai_quota_limits)
     services = {
         "chat": [("gemini", settings.gemini_model), ("groq", settings.groq_model), ("openrouter", "openrouter/free")],
@@ -62,8 +65,22 @@ async def status(user: User = Depends(current_user), db: DB = Depends(get_db)):
                 if key:
                     entries.append((service, provider if individual else "shared", *quota_identity(provider, model, key, config)))
     buckets = {entry[2] for entry in entries}
-    states = dict(db.execute(select(AiCapacity.bucket, AiCapacity.value).where(
-        AiCapacity.bucket.in_(buckets), func.now().is_not(None))).all()) if buckets else {}
+    connected = [r.provider for r in rows]
+    if request.scope.get('marai_account'):
+        from ..services.durable_resources import rpc
+        db.rollback(); states = {}
+        reads = await asyncio.gather(*(rpc(request.scope, 'AI_CAPACITY', bucket, dict(command='peek', fingerprint=fp))
+                                      for _,_,bucket,fp,_ in entries))
+        for entry, value in zip(entries, reads):
+            bucket = entry[2]
+            state = states.setdefault(bucket, {'keys': {}})
+            state.update({r['name']: [r['start'],r['amount']] for r in value['usage']})
+            for row in value['keys']:
+                if row['fingerprint'] == '*': state['retry_at'] = row['until']
+                else: state['keys'][row['fingerprint']] = {'retry_at': row['until']}
+    else:
+        states = dict(db.execute(select(AiCapacity.bucket, AiCapacity.value).where(
+            AiCapacity.bucket.in_(buckets), func.now().is_not(None))).all()) if buckets else {}
     selected = {}
     instant = int(time())
     for service, label, bucket, fingerprint, limits in entries:
@@ -76,7 +93,7 @@ async def status(user: User = Depends(current_user), db: DB = Depends(get_db)):
         if cooldown <= instant and not full:
             selected.setdefault(service, label)
     return {"speechify": True, "enabled": bool(settings.ai_keyring), "gemini": True,
-            "connected": [r.provider for r in rows],
+            "connected": connected,
             "disabled": sorted(disabled), "selected": selected,
             "shared_chat": any(e[:2] == ("chat","shared") for e in entries),
             "shared_voice": any(e[:2] == ("voice","shared") for e in entries),
@@ -152,7 +169,8 @@ async def connect(provider: Provider, data: SecretInput, request: Request,
     if not (8 <= len(key) <= 1024 and key.isascii() and key.isprintable() and " " not in key):
         raise HTTPException(422, "Confira a chave.")
     await validate(provider, key)
-    save(db, owner, digest, provider, key)
+    async with account_change(request, db, owner):
+        save(db, owner, digest, provider, key)
     return {"ok": True}
 
 
@@ -166,18 +184,21 @@ async def check(provider: Provider, request: Request, user: User = Depends(curre
     key = unseal(owner, provider, row.version, row.sealed)
     db.rollback()
     await validate(provider, key)
-    live(db, owner, session_digest(request))
-    matched = db.execute(update(AiCredential).where(AiCredential.user_id == owner, AiCredential.provider == provider,
-        AiCredential.revision == revision).values(disabled=False))
-    if not matched.rowcount:
-        raise HTTPException(409, "A conexão mudou durante a verificação.")
-    db.commit()
+    async with account_change(request, db, owner):
+        live(db, owner, session_digest(request))
+        matched = db.execute(update(AiCredential).where(AiCredential.user_id == owner, AiCredential.provider == provider,
+            AiCredential.revision == revision).values(disabled=False, revision=uid()))
+        if not matched.rowcount:
+            raise HTTPException(409, "A conexão mudou durante a verificação.")
+        db.commit()
     return {"ok": True}
 
 
 @router.delete("/{provider}")
 async def disconnect(provider: Provider, request: Request, user: User = Depends(current_user), db: DB = Depends(get_db)):
-    live(db, user.id, session_digest(request))
-    db.execute(delete(AiCredential).where(AiCredential.user_id == user.id, AiCredential.provider == provider))
-    db.commit()
+    owner = user.id
+    async with account_change(request, db, owner):
+        live(db, owner, session_digest(request))
+        db.execute(delete(AiCredential).where(AiCredential.user_id == owner, AiCredential.provider == provider))
+        db.commit()
     return {"ok": True}

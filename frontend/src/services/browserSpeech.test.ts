@@ -61,6 +61,22 @@ it('prefers the exact locale and a local voice when available', async () => {
     player.cancel();
 });
 
+it('reuses the prepared voice across messages and prefers recognizable gender among equivalent local voices', async () => {
+    engine.voices = [
+        { lang: 'en-US', localService: true, default: true, name: 'Microsoft David' },
+        { lang: 'en-US', localService: true, default: false, name: 'Microsoft Zira' },
+    ] as SpeechSynthesisVoice[];
+    const factory = await prepareBrowserSpeech('en', new AbortController().signal, 'female');
+    const lookups = engine.getVoices.mock.calls.length;
+    for (const text of ['First.', 'Second.', 'Third.']) {
+        const player = factory!(text, 'B1', events);
+        player.start();
+        expect(engine.utterance.voice?.name).toBe('Microsoft Zira');
+        player.cancel();
+    }
+    expect(engine.getVoices).toHaveBeenCalledTimes(lookups);
+});
+
 it('reveals only real word boundaries, and complete sentences only after their end', async () => {
     const text = 'Hello friend. Another day.';
     const factory = await prepareBrowserSpeech('en', new AbortController().signal);

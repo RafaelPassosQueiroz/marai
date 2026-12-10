@@ -78,6 +78,7 @@ beforeEach(async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     vi.clearAllMocks();
     vi.mocked(prepareBrowserSpeech).mockResolvedValue(null);
+    vi.stubGlobal('speechSynthesis', new EventTarget());
     activeConversation = conversation;
     Recorder.instances = [];
     stopTrack = vi.fn();
@@ -132,6 +133,7 @@ describe('native browser voice', () => {
             events = callbacks;
             return player;
         });
+        speechSynthesis.dispatchEvent(new Event('voiceschanged'));
         vi.mocked(api.authorizeBrowserSpeech).mockResolvedValue({ text: message.content,
             revision: 0, language: 'en', level: 'B1' });
         return { player, get events() { return events; }, started: () => { began = true; events.start(); } };
@@ -195,10 +197,11 @@ describe('native browser voice', () => {
 
     it('falls back once when native speech fails before starting and preserves the saved text', async () => {
         const voice = native();
+        const preparations = vi.mocked(prepareBrowserSpeech).mock.calls.length;
         await act(async () => { await vm.play(message); });
         await act(async () => { voice.events.error('synthesis-unavailable', false); });
         expect(voice.player.cancel).toHaveBeenCalledTimes(1);
-        expect(prepareBrowserSpeech).toHaveBeenCalledTimes(1);
+        expect(prepareBrowserSpeech).toHaveBeenCalledTimes(preparations);
         expect(api.speech).toHaveBeenCalledTimes(1);
         expect(vm.state).toBe('error');
         expect(vm.displayText).toBe(message.content);
@@ -289,6 +292,7 @@ describe('journal-first conversations', () => {
         let events!: BrowserSpeechEvents;
         const player = { started: false, start: vi.fn(), pause: vi.fn(), resume: vi.fn(), restart: vi.fn(), cancel: vi.fn() };
         vi.mocked(prepareBrowserSpeech).mockResolvedValue((_text, _level, callbacks) => { events = callbacks; return player; });
+        speechSynthesis.dispatchEvent(new Event('voiceschanged'));
         await act(async () => { await vm.send('message', 'Hello'); });
         expect(outbox.putTurn).toHaveBeenCalledTimes(1);
         expect(outbox.deliverTurn).toHaveBeenCalledTimes(1);

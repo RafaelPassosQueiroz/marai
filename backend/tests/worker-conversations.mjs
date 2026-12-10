@@ -9,6 +9,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { randomUUID } from 'node:crypto';
 
 const root = resolve('.'), tmp = tmpdir();
 const scratch = mkdtempSync(join(tmp, 'marai-journal-runtime-'));
@@ -46,19 +47,25 @@ const upstream = createServer(async (req, res) => {
     usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 20 } }));
 });
 let worker, exited, started = false, log = '';
+const metrics = new Map(); let lastMetric;
 try {
   upstream.listen(0, '127.0.0.1'); await once(upstream, 'listening');
   const upstreamUrl = 'http://127.0.0.1:' + upstream.address().port;
   mkdirSync(project);
   for (const path of ['app', 'worker.py', 'prepare-worker.mjs', 'package.json', 'wrangler.jsonc',
-    'password_worker.py', 'wrangler-password.jsonc', 'wrangler-conversations.jsonc', 'conversation-journal.mjs'])
-    cpSync(join(root, 'backend', path), join(project, path), { recursive: true });
+    'password_worker.py', 'wrangler-password.jsonc', 'wrangler-conversations.jsonc', 'conversation-journal.mjs', 'conversation-state.mjs', 'account-state.mjs', 'ai-capacity.mjs'])
+    cpSync(process.env.MARAI_REFERENCE_BACKEND && ['app','worker.py','conversation-journal.mjs'].includes(path)
+      ? join(process.env.MARAI_REFERENCE_BACKEND,path) : join(root, 'backend', path), join(project, path), { recursive: true });
+  if (process.env.MARAI_REFERENCE_BACKEND) {
+    const privateEntry=join(project,'conversation-journal.mjs');
+    writeFileSync(privateEntry,readFileSync(privateEntry,'utf8') + '\nexport { AccountState } from "./account-state.mjs";\nexport { AiCapacity } from "./ai-capacity.mjs";\n');
+  }
   cpSync(join(root, 'backend', 'python_modules'), join(project, 'python_modules'), { recursive: true });
   cpSync(join(root, 'frontend', 'dist-cloudflare'), join(scratch, 'frontend', 'dist-cloudflare'), { recursive: true });
   for (const file of ['app/services/providers.py', 'app/services/voice.py']) {
     const path = join(project, file);
     writeFileSync(path, readFileSync(path, 'utf8').replaceAll('https://generativelanguage.googleapis.com', upstreamUrl)
-      .replaceAll('https://api.groq.com', upstreamUrl));
+      .replaceAll('https://api.groq.com', upstreamUrl).replaceAll(/http:\/\/127\.0\.0\.1:\d+/g,upstreamUrl));
   }
   // Test-only baseline endpoint exists solely in the disposable copy.
   const entry = join(project, 'worker.py');
@@ -68,6 +75,8 @@ from app.database import get_db
 from app.schemas import TurnInput
 from app.services.ai_resources import ai_user
 from app.viewmodels.conversation import submit_turn
+import app.diagnostics as diagnostics
+diagnostics.randrange = lambda _: 0
 @app.post('/api/__test/legacy/{cid}')
 async def legacy(cid: str, data: TurnInput, request: ApiRequest, user=Depends(ai_user), db=Depends(get_db)):
     return await submit_turn(cid, data, user, db, request.scope, request.state.session_token_hash, incremental=True)
@@ -99,12 +108,24 @@ with SessionLocal.begin() as db:
             db.flush()
             for n in range(size):
                 db.add(Message(conversation_id=cid,sequence=n,role='user' if n%2==0 else 'assistant',content='I like music.',provider='test'))
+    for i in range(10):
+        owner='load-user-'+str(i)
+        db.add(User(id=owner,name='Load Test',email=owner+'@example.test',email_verified_at=now()))
+        db.flush()
+        db.add(Session(token_hash=hashlib.sha256(owner.encode()).hexdigest(),user_id=owner,expires_at=now()+timedelta(hours=1)))
+        db.add(Character(id='friend-'+owner,user_id=owner,**char))
+        db.flush()
+        for n in (1,5,10):
+            db.add(Conversation(id='load-'+str(n)+'-'+str(i),user_id=owner,character_id='friend-'+owner,snapshot=char,
+                language='en',level='B1',scene='park',title='Load conversation'))
 `, session], { cwd: project, env, stdio: 'inherit' });
   console.log('Disposable database and copied Python Worker ready: ' + scratch);
   worker = spawn(process.execPath, [cli, 'dev', '--local', '--config', 'wrangler.jsonc',
     '--config', 'wrangler-password.jsonc', '--config', 'wrangler-conversations.jsonc',
     '--ip', '127.0.0.1', '--port', '0', '--inspector-port', '0',
     '--var', 'GEMINI_API_KEY:local-only-key', '--var', 'SHARED_GEMINI_ENABLED:true',
+    '--var', 'DURABLE_AI_STATE:' + (process.env.MARAI_DURABLE_AI_STATE === '1' ? 'true' : 'false'),
+    '--var', 'DIAGNOSTICS_SAMPLE_PERCENT:5',
     '--var', 'AI_SHARED_MODELS:{"gemini":["gemini-3.5-flash-lite"]}'], {
     cwd: project, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...env, CI: '1',
       WRANGLER_SEND_METRICS: 'false', CHOKIDAR_USEPOLLING: 'true',
@@ -114,18 +135,26 @@ with SessionLocal.begin() as db:
   const base = await Promise.race([new Promise((done, reject) => {
     const receive = chunk => {
       log += chunk;
+      for (const line of log.split('\n')) {
+        const start=line.indexOf('{"event":"marai_performance"');
+        if (start>=0) try { const m=JSON.parse(line.slice(start)); if(m.interaction) metrics.set(m.interaction,m); } catch {}
+      }
       const ready = /Ready on (http:\/\/127\.0\.0\.1:\d+)/.exec(log);
       if (ready) done(ready[1]);
       if (log.includes('runtime failed to start')) reject(new Error('Runtime startup failed'));
     };
     worker.stdout.on('data', receive); worker.stderr.on('data', receive); worker.on('error', reject);
   }), exited.then(([code]) => { throw new Error('Local Worker exited ' + code); })]);
-  async function call(path, json, form) {
+  async function call(path, json, form, cookie = session, detail = false) {
+    const correlation=randomUUID();
     const response = await fetch(base + path, { method: json || form ? 'POST' : 'GET',
-      headers: { Cookie: 'marai_session=' + session, Origin: base, ...(json ? { 'Content-Type': 'application/json' } : {}) },
+      headers: { Cookie: 'marai_session=' + cookie, Origin: base, 'X-Marai-Interaction':correlation, ...(json ? { 'Content-Type': 'application/json' } : {}) },
       body: form || (json ? JSON.stringify(json) : undefined), signal: AbortSignal.timeout(45000) });
     const body = await response.json();
-    assert.equal(response.status, 200, path + ': ' + JSON.stringify(body)); return body;
+    for (let i=0;i<20&&!metrics.has(correlation.replaceAll('-',''));i++) await new Promise(done=>setTimeout(done,10));
+    lastMetric=metrics.get(correlation.replaceAll('-',''));
+    assert.equal(response.status, 200, path + ': ' + JSON.stringify(body));
+    return detail ? { body, metric:lastMetric } : body;
   }
   assert.equal((await call('/api/config')).max_audio_seconds, 120);
   const results = [];
@@ -134,18 +163,19 @@ with SessionLocal.begin() as db:
       const cid = mode + size;
       const path = mode === 'old' ? '/api/__test/legacy/' + cid : '/api/conversations/' + cid + '/turn';
       let version = 0;
-      const samples = [], counts = [], bytes = [];
+      const samples = [], counts = [], bytes = [], stages = [], sql = [];
       for (let n = 0; n < 4; n++) {
         const first = calls.length, before = performance.now();
         const result = await call(path, { action: 'message', text: 'I enjoy music.', expected_version: version,
           request_id: `${mode}-${size}-turn-000${n}` });
         const elapsed = performance.now() - before; version = result.version;
         if (mode === 'new') assert.equal(result.async_conversation, true);
-        if (n) { samples.push(elapsed); counts.push(calls.length - first); bytes.push(calls.slice(first).reduce((a, c) => a + c.bytes, 0)); }
+        if (n) { samples.push(elapsed); counts.push(calls.length - first); bytes.push(calls.slice(first).reduce((a, c) => a + c.bytes, 0));
+          stages.push(lastMetric?.stages_ms); sql.push(lastMetric?.counts.sql??0); }
       }
       samples.sort((a, b) => a - b);
       results.push({ history: size, flow: mode, median_ms: Math.round(samples[Math.floor(samples.length / 2)]),
-        max_ms: Math.round(samples.at(-1)), model_calls: counts, request_bytes: bytes });
+        max_ms: Math.round(samples.at(-1)), model_calls: counts, request_bytes: bytes, sql, stages });
       if (mode === 'new') {
         let head;
         for (let attempt = 0; attempt < 25; attempt++) {
@@ -174,8 +204,22 @@ with SessionLocal.begin() as db:
   assert.equal(calls.length - beforeAudio, 1); assert.equal(calls.at(-1).kind, 'combined');
   assert.equal(audioReply.messages.at(-2).content, 'I enjoy music.');
   assert.equal(audioReply.messages.at(-1).native_speech, true);
+  const concurrent = [];
+  if (process.env.MARAI_DURABLE_AI_STATE === '1') for (const n of [1,5,10]) {
+    for (let i=0;i<n;i++) await call(`/api/conversations/load-${n}-${i}`,undefined,undefined,'load-user-'+i);
+    const first = calls.length, begin = performance.now();
+    const turns = await Promise.all(Array.from({length:n}, async (_,i) => {
+      const start=performance.now();
+      const r=await call(`/api/conversations/load-${n}-${i}/turn`,{ action:'message',text:'I enjoy music.',
+        expected_version:0,request_id:`load-turn-${n}-${i}-001` },undefined,'load-user-'+i,true);
+      assert.equal(r.body.version,1); assert.equal(r.metric?.counts.sql??0,0);
+      return Math.round(performance.now()-start);
+    }));
+    assert.equal(calls.length-first,n);
+    concurrent.push({ users:n, successful:n, duplicate_generations:0,sql_per_turn:0,elapsed_ms:Math.round(performance.now()-begin),turn_ms:turns });
+  }
   console.log(JSON.stringify({ runtime: 'local workerd/Pyodide', mock_model_latency_ms: 80,
-    production_cpu_measured: false, queue_postgresql_confirmed: true, direct_audio_calls: 1, results }, null, 2));
+    production_cpu_measured: false, queue_postgresql_confirmed: true, direct_audio_calls: 1, results, concurrent }, null, 2));
 } catch (error) {
   console.error(log.slice(-10000)); throw error;
 } finally {

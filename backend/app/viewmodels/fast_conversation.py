@@ -70,7 +70,7 @@ async def fast_turn(cid, data, user, db, scope, session_hash, audio=None):
                 outcome = await generate(state, data)
         text, answer, provider, summary, summary_count, speech_safe = outcome
         # Revocation/expiry during an external call must not publish a response.
-        if not db.scalar(_session_valid(owner, session_hash).select()):
+        if not scope.get('marai_account') and not db.scalar(_session_valid(owner, session_hash).select()):
             raise HTTPException(401, "Entre novamente para continuar.")
         db.rollback()
         stamp = now().isoformat()

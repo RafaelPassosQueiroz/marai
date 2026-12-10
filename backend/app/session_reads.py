@@ -121,6 +121,10 @@ if IS_WORKER:
         sql = str(statement.compile(dialect=_dialect))
 
         async def read(request: Request):
+            from .services.durable_resources import authenticate, enabled
+            if enabled(request.scope):
+                async for db in get_db(request):
+                    await authenticate(request, db)
             token = session_digest(request)
             binding = request.scope["env"].HYPERDRIVE
             try:
@@ -139,7 +143,10 @@ if IS_WORKER:
         return read
 else:
     def _endpoint(statement, present):
-        def read(request: Request, db=Depends(get_db)):
+        async def read(request: Request, db=Depends(get_db)):
+            from .services.durable_resources import authenticate, enabled
+            if enabled(request.scope):
+                await authenticate(request, db)
             token = session_digest(request)
             rows = db.execute(statement, {"token_hash": token}).all()
             if rows and rows[0][0]:

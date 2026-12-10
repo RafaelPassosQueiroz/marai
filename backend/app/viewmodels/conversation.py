@@ -274,6 +274,11 @@ async def submit_turn(conversation_id, data, user, db, scope, session_hash, *, i
                     _store_memory(conv, "", 0)
 
         with stage("turn_commit"):
+            if (identity := scope.get('marai_account')):
+                from ..services.durable_resources import rpc
+                current = await rpc(scope, 'ACCOUNT_STATE', conv.user_id, dict(command='authorize', session=session_hash))
+                if current.get('denied') or current.get('epoch') != identity['epoch']:
+                    raise HTTPException(401, 'A conta ou sessão mudou. Entre novamente para continuar.')
             timestamp = now()
             reply_message = last if replaces else Message(
                 id=uid(), conversation_id=conv.id, role="assistant", sequence=count_messages + int(new_user is not None),

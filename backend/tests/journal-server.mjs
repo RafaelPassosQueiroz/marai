@@ -1,9 +1,13 @@
 // Loopback-only bridge used by pytest. No external providers or Cloudflare resources.
 import { createServer } from 'node:http';
 import { ConversationJournal } from '../conversation-journal.mjs';
+import { sqliteStorage } from './sqlite-storage.mjs';
+import { AccountState } from '../account-state.mjs';
+import { AiCapacity } from '../ai-capacity.mjs';
 
 const actors = new Map();
-function actor(id) {
+function actor(id, binding = 'CONVERSATIONS') {
+  id = binding + '/' + id;
   if (actors.has(id)) return actors.get(id);
   const data = new Map(); let alarm = null, pending = Promise.resolve();
   const storage = {
@@ -17,16 +21,20 @@ function actor(id) {
       }
     },
   };
-  const journal = new ConversationJournal({ storage, blockConcurrencyWhile(fn) {
+  const ctx = { storage: sqliteStorage(storage).storage, blockConcurrencyWhile(fn) {
     const work = pending.then(fn); pending = work.catch(() => {}); return work;
-  } }, { CONVERSATION_WRITES: { async send() {} } });
+  } };
+  const namespace = name => ({ idFromName: value => value, get: value => ({ fetch: request => actor(value, name).fetch(request) }) });
+  const env = { CONVERSATION_WRITES: { async send() {} }, CONVERSATIONS: namespace('CONVERSATIONS'), AI_CAPACITY: namespace('AI_CAPACITY') };
+  const journal = binding === 'ACCOUNT_STATE' ? new AccountState(ctx, env)
+    : binding === 'AI_CAPACITY' ? new AiCapacity(ctx) : new ConversationJournal(ctx, env);
   actors.set(id, journal); return journal;
 }
 const server = createServer(async (req, res) => {
   try {
     let body = ''; for await (const part of req) body += part;
     const values = JSON.parse(body);
-    const response = await actor(values.conversation_id).fetch(new Request('https://journal/', { method: 'POST', body }));
+    const response = await actor(values.identity || values.conversation_id, values.binding).fetch(new Request('https://journal/', { method: 'POST', body }));
     res.writeHead(response.status, Object.fromEntries(response.headers)); res.end(await response.text());
   } catch { res.writeHead(500); res.end('{}'); }
 });

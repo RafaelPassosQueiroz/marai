@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     llm_attempt_seconds: int = Field(55, ge=5, le=90)
     turn_deadline_seconds: int = Field(120, ge=20, le=180)
     async_conversations: bool = False
+    durable_ai_state: bool = False
     multimodal_audio_models: list[str] = Field(default_factory=lambda: ["gemini-3.5-flash-lite", "gemini-3.5-flash"])
     diagnostics_sample_percent: int = Field(0, ge=0, le=5)
     tts_provider: str = "edge"

@@ -92,11 +92,11 @@ def speech_credentials():
 
 
 async def speechify_chunks(text, language, gender, level):
-    from .ai_resources import reserve, Exhausted
+    from .ai_resources import capacity as reserve, Exhausted
     for key, own in speech_credentials():
         started = False
         try:
-            with reserve("speechify", "simba-3.5", key, own, chars=len(text)):
+            async with reserve("speechify", "simba-3.5", key, own, chars=len(text)):
                 async with aclosing(_chunks(text, language, gender, level, key)) as stream:
                     async for event in stream:
                         started = started or bool(event.get("audio"))
@@ -191,10 +191,10 @@ async def stream_speech(client, payload):
 
 
 async def speechify_speech(text, language, gender, level):
-    from .ai_resources import reserve, Exhausted
+    from .ai_resources import capacity as reserve, Exhausted
     for key, own in speech_credentials():
         try:
-            with reserve("speechify", "simba-3.5", key, own, chars=len(text)):
+            async with reserve("speechify", "simba-3.5", key, own, chars=len(text)):
                 return await _batch(text, language, gender, level, key)
         except Exhausted:
             if not own:
