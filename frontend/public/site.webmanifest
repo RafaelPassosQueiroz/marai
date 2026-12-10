@@ -1,0 +1,13 @@
+{
+  "name": "Marai",
+  "short_name": "Marai",
+  "lang": "pt-BR",
+  "start_url": "./",
+  "display": "browser",
+  "theme_color": "#d9f2eb",
+  "background_color": "#ffffff",
+  "icons": [
+    { "src": "marai-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "marai-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" }
+  ]
+}

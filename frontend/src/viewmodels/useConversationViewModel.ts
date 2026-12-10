@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import type { Conversation, ConversationState, Message, SpeechStream } from '../models/types';
 import { api, ApiError } from '../services/api';
 import { revealedText, speechAlignment, speechCues } from '../services/reveal';
@@ -542,8 +543,12 @@ export function useConversationViewModel(
                     },
                     progress: end => {
                         if (!active()) return;
-                        setRevealed(message.content.slice(0, end));
-                        setProgress(end / message.content.length);
+                        // Commit the sentence before speechSynthesis.speak()
+                        // can start its audio. This runs once per sentence.
+                        flushSync(() => {
+                            setRevealed(message.content.slice(0, end));
+                            setProgress(end / message.content.length);
+                        });
                     },
                     end: () => {
                         if (!active()) return;

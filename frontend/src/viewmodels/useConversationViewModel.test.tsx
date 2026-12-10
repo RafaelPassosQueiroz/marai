@@ -139,6 +139,21 @@ describe('native browser voice', () => {
         return { player, get events() { return events; }, started: () => { began = true; events.start(); } };
     }
 
+    it('commits the sentence to the interface before the native engine starts its audio', async () => {
+        const voice = native();
+        const fullText = 'Hello friend. Another day.';
+        vi.mocked(api.authorizeBrowserSpeech).mockResolvedValue({ text: fullText, revision: 0, language: 'en', level: 'B1' });
+        voice.player.start.mockImplementation(() => {
+            voice.events.progress('Hello friend. '.length);
+            expect(vm.displayText).toBe('Hello friend. ');
+            expect(vm.displayText).not.toContain('Another');
+            voice.started();
+        });
+        await act(async () => { await vm.play({ ...message, content: fullText }); });
+        expect(vm.state).toBe('playing');
+        expect(api.speech).not.toHaveBeenCalled();
+    });
+
     it('uses native speech first, keeps text hidden until speech and never asks Speechify to synthesize', async () => {
         const voice = native();
         await act(async () => { await vm.play(message); });

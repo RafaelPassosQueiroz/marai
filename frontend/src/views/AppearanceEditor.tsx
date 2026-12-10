@@ -8,7 +8,7 @@ import { defaultAppearances } from '../models/catalog';
 import { Avatar } from '../components/Avatar';
 
 const categories = [
-    { value: 'voice', label: 'Gênero e voz', icon: Volume2 },
+    { value: 'voice', label: 'Gênero', icon: Volume2 },
     { value: 'face', label: 'Rosto', icon: Smile },
     { value: 'hair', label: 'Cabelo', icon: Scissors },
     { value: 'clothes', label: 'Roupas', icon: Shirt },

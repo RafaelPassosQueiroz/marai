@@ -59,9 +59,6 @@ it('configures language first, localizes descriptions, scrolls between steps and
                 'input[placeholder="Comment s’appellera ton ami ?"]',
             ),
         ).not.toBeNull();
-        expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe(
-            'Gênero e voz',
-        );
         expect(container.querySelector('.voice-choice.is-selected')?.textContent).toBe('Féminin');
         await click(button('Rosto'));
         expect(container.textContent).toContain('Couleur des yeux');
