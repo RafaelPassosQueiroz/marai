@@ -13,7 +13,7 @@ from ..diagnostics import count, milestone, stage
 from ..services.ai_resources import ai_user, exclusive_operation, personal
 from ..models import Conversation, Message, User
 from ..security import rate_limit
-from ..services.safety import REFUSALS, is_blocked, speech_approval
+from ..services.safety import REFUSALS, combined_speech_approval, is_blocked, speech_approval
 from ..services.speechify import speechify_chunks
 from ..services.voice import VOICE_UNAVAILABLE, audio_duration, synthesize, transcribe
 
@@ -138,11 +138,12 @@ async def speech(
 
     if provider == "safety":
         content = REFUSALS[language]
-    elif approval == speech_approval(message_id, stored_revision, content, False):
+    elif approval in (speech_approval(message_id, stored_revision, content, False),
+                      combined_speech_approval(message_id, stored_revision, content, False)):
         raise HTTPException(422, REFUSALS[language])
     else:
         allowed = speech_approval(message_id, stored_revision, content, True)
-        if approval != allowed:
+        if approval not in (allowed, combined_speech_approval(message_id, stored_revision, content, True)):
             blocked = await is_blocked(content, direction="output")
             proof = speech_approval(message_id, stored_revision, content, False) if blocked else allowed
             saved = db.execute(update(Message).where(

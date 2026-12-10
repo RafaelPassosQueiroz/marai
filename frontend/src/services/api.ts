@@ -174,6 +174,13 @@ export const api = {
         form.append('audio', audio, 'recording.webm');
         return request<{ text: string }>(`/conversations/${id}/transcribe`, 'POST', form, options);
     },
+    audioTurn: (id: string, audio: Blob, expected_version: number, request_id: string, options?: RequestOptions) => {
+        const form = new FormData();
+        form.append('audio', audio, 'recording');
+        form.append('expected_version', String(expected_version));
+        form.append('request_id', request_id);
+        return request<Conversation>(`/conversations/${id}/audio-turn`, 'POST', form, options);
+    },
     speech: (conversation: string, message: string, revision?: number, options?: RequestOptions) =>
         request<Speech | SpeechStream>(`/conversations/${conversation}/messages/${message}/speech${revision === undefined ? '' : `?revision=${revision}`}`,
             'POST', undefined, { stream: true, timeout: 75_000, ...options }),

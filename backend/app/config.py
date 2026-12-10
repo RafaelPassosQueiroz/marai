@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     groq_summary_model: str = ""
     llm_attempt_seconds: int = Field(55, ge=5, le=90)
     turn_deadline_seconds: int = Field(120, ge=20, le=180)
+    async_conversations: bool = False
+    multimodal_audio_models: list[str] = Field(default_factory=lambda: ["gemini-3.5-flash-lite", "gemini-3.5-flash"])
     diagnostics_sample_percent: int = Field(0, ge=0, le=5)
     tts_provider: str = "edge"
     frontend_url: str = "http://localhost:5173"
@@ -67,9 +69,10 @@ if IS_WORKER:
     }
     if worker_values.get("tts_provider") != "gemini":
         worker_values["tts_provider"] = "speechify"
-    if isinstance(worker_values.get("ai_shared_models"), str):
-        import json
-        worker_values["ai_shared_models"] = json.loads(worker_values["ai_shared_models"])
+    for name in ("ai_shared_models", "multimodal_audio_models"):
+        if isinstance(worker_values.get(name), str):
+            import json
+            worker_values[name] = json.loads(worker_values[name])
     settings = Settings(_env_file=None, cookie_secure=True, **worker_values)
     # Each shared account must have verified free-only billing and institutional access.
     if settings.groq_model not in settings.ai_shared_models.get("groq", []) and settings.groq_stt_model not in settings.ai_shared_models.get("groq", []):

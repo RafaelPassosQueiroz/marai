@@ -128,7 +128,7 @@ export function useAudioRecorder(maxSeconds = 120) {
             const mime = [
                 'audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus',
             ].find((type) => MediaRecorder.isTypeSupported(type));
-            const recorder = new MediaRecorder(capture, mime ? { mimeType: mime } : undefined);
+            const recorder = new MediaRecorder(capture, { ...(mime ? { mimeType: mime } : {}), audioBitsPerSecond: 64000 });
             media.current = recorder;
             const chunks: BlobPart[] = [];
             let size = 0;

@@ -7,6 +7,7 @@ import { api, ApiError } from '../services/api';
 import { defaultCharacter } from '../models/catalog';
 import type { Conversation } from '../models/types';
 import { prepareBrowserSpeech, type BrowserSpeechEvents } from '../services/browserSpeech';
+import * as outbox from '../services/conversationOutbox';
 
 vi.mock('../services/browserSpeech', () => ({ prepareBrowserSpeech: vi.fn() }));
 
@@ -257,6 +258,75 @@ afterEach(async () => {
     if (root) await act(async () => root.unmount());
     vi.unstubAllGlobals();
     vi.useRealTimers();
+    vi.restoreAllMocks();
+});
+
+describe('journal-first conversations', () => {
+    it('does not call Speechify while an old archive is preparing its memory', async () => {
+        activeConversation = { ...conversation, native_voice_only: true };
+        await act(async () => { root.render(<Harness />); });
+        await act(async () => { await vm.play({ id: 'archive', role: 'assistant', content: 'Hello friend.', revision: 0, created_at: '' }); });
+        expect(api.speech).not.toHaveBeenCalled();
+        expect(vm.displayText).toBe('Hello friend.');
+    });
+
+    async function setup() {
+        activeConversation = { ...conversation, async_conversation: true, owner_id: 'owner', persisted_version: 0 };
+        vi.mocked(api.conversation).mockResolvedValue(activeConversation);
+        vi.spyOn(outbox, 'pendingTurns').mockResolvedValue([]);
+        vi.spyOn(outbox, 'putTurn').mockResolvedValue();
+        vi.spyOn(outbox, 'acknowledgeTurns').mockResolvedValue();
+        vi.spyOn(outbox, 'watchConversation').mockReturnValue(() => {});
+        const result = { ...activeConversation, version: 1, messages: [{ id: 'new-reply', role: 'assistant' as const,
+            content: 'Hello friend.', revision: 0, created_at: '', native_speech: true }] };
+        vi.spyOn(outbox, 'deliverTurn').mockResolvedValue(result);
+        await act(async () => { root.render(<Harness />); });
+        return result;
+    }
+
+    it('updates immediately and speaks an approved reply without an authorization or TTS round trip', async () => {
+        await setup();
+        let events!: BrowserSpeechEvents;
+        const player = { started: false, start: vi.fn(), pause: vi.fn(), resume: vi.fn(), restart: vi.fn(), cancel: vi.fn() };
+        vi.mocked(prepareBrowserSpeech).mockResolvedValue((_text, _level, callbacks) => { events = callbacks; return player; });
+        await act(async () => { await vm.send('message', 'Hello'); });
+        expect(outbox.putTurn).toHaveBeenCalledTimes(1);
+        expect(outbox.deliverTurn).toHaveBeenCalledTimes(1);
+        expect(updateConversation).toHaveBeenCalledTimes(1);
+        expect(vm.pendingReplyId).toBe('new-reply');
+        expect(vm.displayText).toBe('');
+        expect(api.authorizeBrowserSpeech).not.toHaveBeenCalled();
+        expect(api.speech).not.toHaveBeenCalled();
+        await act(async () => { events.start(); events.progress(5); });
+        expect(vm.displayText).toBe('Hello');
+        expect(vm.syncStatus).toContain('Sincronizando');
+    });
+
+    it('sends a recording in the turn itself, without a separate transcription request', async () => {
+        await setup();
+        await act(async () => { await vm.microphone(); });
+        await act(async () => { await vm.microphone(); });
+        await act(async () => { await vm.sendRecording(); });
+        expect(outbox.deliverTurn).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(outbox.deliverTurn).mock.calls[0][0].audio).toBeInstanceOf(Blob);
+        expect(api.transcribe).not.toHaveBeenCalled();
+        expect(api.speech).not.toHaveBeenCalled();
+        expect(updateConversation).toHaveBeenCalledTimes(1);
+        expect(vm.displayText).toBe('Hello friend.');
+    });
+
+    it('retains a failed delivery and retries the same operation identifier', async () => {
+        await setup();
+        vi.mocked(outbox.deliverTurn).mockRejectedValueOnce(new ApiError('Provider unavailable', 503));
+        await act(async () => { await vm.send('message', 'Keep my message'); });
+        const id = vi.mocked(outbox.deliverTurn).mock.calls[0][0].id;
+        expect(updateConversation).not.toHaveBeenCalled();
+        expect(vm.state).toBe('error');
+        await act(async () => { await vm.retry(); });
+        expect(vi.mocked(outbox.deliverTurn).mock.calls[1][0].id).toBe(id);
+        expect(updateConversation).toHaveBeenCalledTimes(1);
+        expect(api.speech).not.toHaveBeenCalled();
+    });
 });
 
 describe('conversation playback and recording drafts', () => {

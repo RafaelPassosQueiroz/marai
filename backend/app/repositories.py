@@ -120,6 +120,10 @@ def conversation_data(conv, include_messages=True, *, messages=None):
         "version": conv.version,
         "voice_version": VOICE_VERSION,
     }
+    if settings.async_conversations:
+        # Legacy archives may need summary recovery before journal adoption;
+        # that compatibility phase must still use only browser synthesis.
+        data["native_voice_only"] = True
     if include_messages:
         if messages is None:
             messages = conv.messages

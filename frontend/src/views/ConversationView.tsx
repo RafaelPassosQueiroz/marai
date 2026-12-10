@@ -448,7 +448,7 @@ export function ConversationView({
                         <ShieldCheck size={12} /> Amizade com respeito, sempre.
                     </span>
                     <span>
-                        <Check size={12} /> Conversa salva automaticamente
+                        <Check size={12} /> <span role="status" aria-live="polite">{vm.syncStatus || 'Conversa salva automaticamente'}</span>
                     </span>
                 </div>
             </div>
