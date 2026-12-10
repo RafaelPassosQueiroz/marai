@@ -13,6 +13,8 @@ import type {
     User,
 } from '../models/types';
 import type { TranslationLanguage, TranslationResult } from '../models/translation';
+import { beginDiagnosticRequest, diagnosticHeaders, receivedDiagnosticHeaders, receivedDiagnosticBody,
+    diagnosticRequestFailed, type RecoveryReason } from './diagnostics';
 
 declare global {
     interface ImportMetaEnv {
@@ -41,6 +43,7 @@ interface RequestOptions {
     signal?: AbortSignal;
     interaction?: string;
     stream?: boolean;
+    diagnosticReason?: RecoveryReason;
 }
 
 async function request<T>(path: string, method = 'GET', data?: unknown, options: RequestOptions = {}): Promise<T> {
@@ -59,6 +62,8 @@ async function request<T>(path: string, method = 'GET', data?: unknown, options:
     if (data && !isForm) headers.set('Content-Type', 'application/json');
     if (options.stream) headers.set('Accept', 'application/x-ndjson');
     if (options.interaction) headers.set('X-Marai-Interaction', options.interaction);
+    const diagnostic = beginDiagnosticRequest(path, options.interaction, options.diagnosticReason);
+    diagnosticHeaders(headers, diagnostic);
     try {
         const response = await fetch(`${API_BASE_URL}/api${path}`, {
             method,
@@ -67,11 +72,13 @@ async function request<T>(path: string, method = 'GET', data?: unknown, options:
             headers,
             body: data ? (isForm ? data : JSON.stringify(data)) : undefined,
         }).catch(() => {
+            diagnosticRequestFailed(diagnostic);
             const message = controller.signal.aborted
                 ? 'A solicitação demorou demais. Tente novamente.'
                 : 'Não foi possível conectar. Confira se o Marai está em execução e tente novamente.';
             throw new ApiError(message, 0, true);
         });
+        receivedDiagnosticHeaders(diagnostic, response);
         if (response.ok && options.stream && response.body &&
                 response.headers.get('Content-Type')?.includes('application/x-ndjson')) {
             streaming = true;
@@ -80,6 +87,7 @@ async function request<T>(path: string, method = 'GET', data?: unknown, options:
         let payload: { detail?: unknown } | null = null;
         try {
             payload = await response.json();
+            receivedDiagnosticBody(diagnostic, response.ok);
         } catch {
             if (response.ok) {
                 throw new ApiError('A resposta do Marai chegou incompleta. Tente novamente.', response.status, true);
@@ -147,7 +155,8 @@ export const api = {
     surprise: (language: Language, voice?: Character['voice']) =>
         request<Pick<Character, 'name' | 'persona'>>('/characters/surprise', 'POST', { language, voice }, { timeout: 120_000 }),
     conversations: () => request<Conversation[]>('/conversations'),
-    conversation: (id: string, options?: RequestOptions) => request<Conversation>(`/conversations/${id}?limit=40`, 'GET', undefined, options),
+    conversation: (id: string, options?: RequestOptions) => request<Conversation>(`/conversations/${id}?limit=40`, 'GET', undefined,
+        { diagnosticReason: 'open', ...options }),
     history: (id: string, before: number, signal?: AbortSignal) =>
         request<MessagePage>(`/conversations/${id}/messages?before=${before}`, 'GET', undefined, { signal }),
     createConversation: (character_id: string, language: Language, level: Level, scene: Scene) =>

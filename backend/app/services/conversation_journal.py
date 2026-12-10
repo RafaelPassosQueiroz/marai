@@ -37,7 +37,7 @@ async def journal(scope, cid, owner, command, **values):
             "body": json.dumps({"command": command, "owner": owner,
                                 "policy": combined_speech_approval("", 0, "", True), **values}),
         }, dict_converter=Object.fromEntries)))
-    result = json.loads(await response.text())
+        result = json.loads(await response.text())
     if not response.ok:
         delay = response.headers.get("Retry-After")
         raise HTTPException(response.status, result.get("detail", "Sincronização indisponível."),

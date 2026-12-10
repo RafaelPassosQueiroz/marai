@@ -132,3 +132,53 @@ test('quota cutover preserves old windows, cooldowns and active leases exactly o
   assert.equal(state.usage.find(r=>r.name==='rpm').amount,8);
   assert.equal(state.active,1);
 });
+
+test('begin and finish can be retried after lost replies without advancing epochs or reapplying snapshots', async () => {
+  const f=fixture(AccountState); await prime(f);
+  const begin={command:'begin',nonce:'login',expected_epoch:0,require_session:true,session:'session',auth_epoch:0};
+  const first=await f.call(begin), duplicate=await f.call(begin);
+  assert.deepEqual(duplicate,first);
+  const finish={command:'finish',token:first.token,epoch:first.epoch,profile,keys:{},
+    seed_session:{hash:'new-session',expires:Date.now()+100000}};
+  assert.equal((await f.call(finish)).ok,true);
+  assert.equal((await f.call({...finish,profile:{...profile,name:'stale'},seed_session:{hash:'unexpected',expires:Date.now()+100000}})).ok,true);
+  const live=await f.call({command:'authorize',session:'new-session'});
+  assert.equal(live.profile.name,profile.name);
+  assert.equal((await f.call({command:'authorize',session:'unexpected'})).denied,true);
+  assert.equal((await f.call(begin)).denied,true);
+  const second=await f.call({command:'begin',nonce:'other',expected_epoch:1});
+  assert.equal(second.epoch,2);
+  assert.equal((await f.call(finish)).denied,true);
+  assert.equal((await f.call(begin)).denied,true);
+});
+
+test('only one observer can recover an expired mutation and late writers stay fenced', async () => {
+  const f=fixture(AccountState); await prime(f);
+  const original=Date.now; let now=original(); Date.now=()=>now;
+  try {
+    const abandoned=await f.call({command:'begin',nonce:'abandoned',expected_epoch:0});
+    assert.equal((await f.call({command:'recover',nonce:'early',expected_epoch:1,floor:50})).denied,true);
+    now+=31000;
+    const result=await Promise.all(['a','b','c'].map(nonce=>f.call({command:'recover',nonce,expected_epoch:1,floor:50})));
+    const granted=result.filter(r=>r.token);
+    assert.equal(granted.length,1); assert.equal(granted[0].epoch,52);
+    const replay=await f.call({command:'recover',nonce:granted[0].token,expected_epoch:1,floor:50});
+    assert.deepEqual(replay,granted[0]);
+    assert.equal((await f.call({command:'finish',token:abandoned.token,epoch:abandoned.epoch,profile,keys:{}})).denied,true);
+    await f.call({command:'finish',token:replay.token,epoch:replay.epoch,profile,keys:{}});
+    assert.equal((await f.call({command:'authorize',session:'session'})).profile.id,'owner');
+    const before=await f.call({command:'epoch'});
+    assert.equal((await f.call({command:'recover',nonce:'unneeded',expected_epoch:52})).settled,true);
+    assert.deepEqual(await f.call({command:'epoch'}),before);
+  } finally { Date.now=original; }
+});
+
+test('expired legacy barriers recover without mutation receipts, while blocked accounts remain blocked', async () => {
+  const f=fixture(AccountState); await prime(f);
+  f.storage.sql.exec("UPDATE account SET epoch=8,mutation='legacy',started=?",Date.now()-31000);
+  const grant=await f.call({command:'recover',nonce:'new',expected_epoch:8,floor:10});
+  assert.equal(grant.epoch,12);
+  await f.call({command:'block'});
+  assert.equal((await f.call({command:'finish',token:grant.token,epoch:12,profile,keys:{}})).blocked,true);
+  assert.equal((await f.call({command:'recover',nonce:'blocked',previous_token:'new',expected_epoch:12,floor:12})).blocked,true);
+});

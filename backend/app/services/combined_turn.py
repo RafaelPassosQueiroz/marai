@@ -4,6 +4,7 @@ import json
 from types import SimpleNamespace
 
 from fastapi import HTTPException
+from ..diagnostics import clock, elapsed, stage
 
 from .dialogue import allowed_history, system_prompt
 from .providers import providers
@@ -11,6 +12,7 @@ from .safety import REFUSALS, locally_blocked, profile_text
 
 
 async def generate(state, data, audio=None):
+    preparing = clock()
     view = state["view"]
     conv = SimpleNamespace(**view, summary=state["summary"])
     rows = [SimpleNamespace(**m) for m in state["messages"]]
@@ -19,6 +21,7 @@ async def generate(state, data, audio=None):
     context = [m for m in allowed_history(rows) if m.sequence >= state["summary_count"]]
     text = data.text.strip()
     if locally_blocked(text) or locally_blocked(profile_text(view["snapshot"])):
+        elapsed('context.prepare', preparing)
         return text, REFUSALS[view["language"]], "safety", state["summary"], state["summary_count"], False
     # Only fold an approved prefix. Leave the most recent 20 messages verbatim.
     needs_memory = bool(rows and rows[-1].sequence + 1 - state["summary_count"] >= 40)
@@ -55,13 +58,14 @@ async def generate(state, data, audio=None):
     }
     system = system_prompt(conv, include_memory=False).removesuffix("Output only spoken text, without markdown, stage directions or speaker labels.")
     system += f"\nTrusted scene: {view['scene']}. Trusted app action: {actions[data.action]}" + instructions
+    elapsed('context.prepare', preparing)
     try:
         if audio is None:
             result, provider = await providers.json(system, messages, purpose="turn")
         else:
-            result, provider = await providers.audio_json(system, messages, {
-                "mimeType": audio[1], "data": base64.b64encode(audio[0]).decode("ascii"), "seconds": audio[3],
-            })
+            with stage('audio.encode'):
+                encoded = {"mimeType": audio[1], "data": base64.b64encode(audio[0]).decode("ascii"), "seconds": audio[3]}
+            result, provider = await providers.audio_json(system, messages, encoded)
     except HTTPException as exc:
         if exc.status_code != 422:
             raise

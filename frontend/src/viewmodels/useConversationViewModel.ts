@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
+import { diagnosticRecovery, diagnosticSpeechStarted, diagnosticAutoplay, diagnosticRetry, type RecoveryReason } from '../services/diagnostics';
 import type { Conversation, ConversationState, Message, SpeechStream } from '../models/types';
 import { api, ApiError } from '../services/api';
 import { revealedText, speechAlignment, speechCues } from '../services/reveal';
@@ -78,6 +79,7 @@ export function useConversationViewModel(
     const browserApprovals = useRef(new Set<string>());
     const audioUrl = useRef('');
     const delivery = useRef<AbortController | null>(null);
+    const playbackInteraction = useRef<string | undefined>(undefined);
     const lifetime = useRef(new AbortController());
     const replay = useRef(new Map<string, Replay>());
     const alive = useRef(true);
@@ -145,6 +147,7 @@ export function useConversationViewModel(
     const stopAudio = useCallback(() => {
         delivery.current?.abort();
         delivery.current = null;
+        playbackInteraction.current = undefined;
         const native = browserAudio.current;
         browserAudio.current = null;
         native?.player.cancel();
@@ -172,13 +175,15 @@ export function useConversationViewModel(
         const controller = new AbortController();
         let timer: ReturnType<typeof setTimeout> | undefined;
         let checks = 0;
-        const recover = async (force = false) => {
+        const recover = async (force = false, reason: RecoveryReason = 'open') => {
             if (controller.signal.aborted) return;
+            diagnosticRecovery(reason);
             if (busyRef.current) {
+                diagnosticRecovery(reason, true);
                 // One bounded deferred check after a local write, including when
                 // that write completed while speech was still starting.
                 clearTimeout(timer);
-                timer = setTimeout(() => { void recover(true); }, 3000);
+                timer = setTimeout(() => { void recover(true, 'deferred'); }, 3000);
                 return;
             }
             try {
@@ -190,7 +195,7 @@ export function useConversationViewModel(
                         ? 'Histórico sincronizado.' : 'Histórico protegido. Sincronizando em segundo plano.');
                     return;
                 }
-                const latest = await api.conversation(conversation.id, { signal: controller.signal });
+                const latest = await api.conversation(conversation.id, { signal: controller.signal, diagnosticReason: reason });
                 if (controller.signal.aborted) return;
                 await acknowledgeTurns(owner, conversation.id, latest.persisted_version ?? -1);
                 if (latest.version > current.current.version) {
@@ -211,7 +216,7 @@ export function useConversationViewModel(
                 }
                 if (entries.length && checks < 5) {
                     clearTimeout(timer);
-                    timer = setTimeout(() => { checks++; void recover(true); }, [3000, 10000, 30000, 60000, 120000][checks]);
+                    timer = setTimeout(() => { checks++; void recover(true, 'poll'); }, [3000, 10000, 30000, 60000, 120000][checks]);
                 }
             } catch {
                 // Keep the durable outbox. A future online/open event recovers it;
@@ -219,9 +224,9 @@ export function useConversationViewModel(
                 if (!controller.signal.aborted) setSyncStatus('Envios protegidos neste navegador. A sincronização será retomada.');
             } finally { if (!controller.signal.aborted) setRecovering(false); }
         };
-        const online = () => { checks = 0; void recover(true); };
-        const unsubscribe = watchConversation((otherOwner, cid) => {
-            if (owner === otherOwner && cid === conversation.id) void recover(true);
+        const online = (event: Event) => { checks = 0; void recover(true, event.type === 'focus' ? 'focus' : 'online'); };
+        const unsubscribe = watchConversation((otherOwner, cid, source) => {
+            if (owner === otherOwner && cid === conversation.id) void recover(true, source === 'broadcast' ? 'other-tab' : 'outbox');
         });
         window.addEventListener('online', online);
         window.addEventListener('focus', online);
@@ -248,6 +253,7 @@ export function useConversationViewModel(
                 }
                 const delay = Math.max(error.retryAfter * 1000, Math.min(15000, 750 * 2 ** attempt));
                 if (performance.now() + delay >= deadline) throw error;
+                diagnosticRetry(durablePending.current?.id ?? pending.current?.id ?? playbackInteraction.current, attempt+1, error.status);
                 await waitToRetry(delay, signal);
             }
         }
@@ -314,6 +320,7 @@ export function useConversationViewModel(
         try {
             await player.play();
             if (!alive.current || player !== audio.current) return;
+            if (!speech.started) diagnosticSpeechStarted(playbackInteraction.current);
             if (!speech.started && speech.newReply) {
                 playbackMark('marai:speech-playing');
                 speech.newReply = false;
@@ -324,6 +331,7 @@ export function useConversationViewModel(
         } catch (error) {
             if (!alive.current || player !== audio.current) return;
             if (error instanceof DOMException && error.name === 'NotAllowedError') {
+                diagnosticAutoplay(playbackInteraction.current);
                 setState('paused');
                 setError('Clique em Continuar para iniciar a reprodução do áudio.');
             } else if (mediaFailure) {
@@ -497,6 +505,7 @@ export function useConversationViewModel(
         recording.discard();
         stopAudio();
         const controller = new AbortController();
+        playbackInteraction.current = interaction;
         delivery.current = controller;
         setState('voicing');
         setError('');
@@ -535,6 +544,7 @@ export function useConversationViewModel(
                 player = native(message.content, conversation.level, {
                     start: () => {
                         if (!active()) return;
+                        if (!started) diagnosticSpeechStarted(interaction);
                         if (!started && newReply) playbackMark('marai:speech-playing');
                         started = true;
                         busyRef.current = false;
@@ -562,6 +572,7 @@ export function useConversationViewModel(
                         if (!active()) return;
                         busyRef.current = false;
                         if (code === 'not-allowed' && !spoken) {
+                            diagnosticAutoplay(interaction);
                             setState('paused');
                             setError('Clique em Continuar para iniciar a reprodução do áudio.');
                         } else if (!spoken && !current.current.async_conversation && !current.current.native_voice_only) {
@@ -661,7 +672,7 @@ export function useConversationViewModel(
                     await discardRejectedTurn(durablePending.current);
                     durablePending.current = null;
                     if (error.status === 409) {
-                        const latest = await api.conversation(conversation.id, { signal });
+                        const latest = await api.conversation(conversation.id, { signal, diagnosticReason: 'conflict' });
                         if (alive.current) { current.current = latest; onUpdate(latest); }
                     }
                 } catch { /* Keep the original error and input available. */ }
@@ -707,7 +718,7 @@ export function useConversationViewModel(
             if (error instanceof ApiError && error.status === 409 && !error.retryAfter) {
                 pending.current = null;
                 try {
-                    const refreshed = await api.conversation(conversation.id, { signal });
+                    const refreshed = await api.conversation(conversation.id, { signal, diagnosticReason: 'conflict' });
                     if (!alive.current) return;
                     onUpdate(refreshed);
                 } catch {

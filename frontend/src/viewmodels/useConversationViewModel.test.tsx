@@ -302,6 +302,18 @@ describe('journal-first conversations', () => {
         return result;
     }
 
+    it('identifies recovery GET triggers without changing their frequency', async () => {
+        await setup();
+        vi.mocked(api.conversation).mockClear();
+        const notify = vi.mocked(outbox.watchConversation).mock.calls[0][0];
+        await act(async () => { window.dispatchEvent(new Event('focus')); });
+        await act(async () => { notify('owner', conversation.id, 'local'); });
+        await act(async () => { notify('owner', conversation.id, 'broadcast'); });
+        expect(vi.mocked(api.conversation).mock.calls.map(([, options]) => options?.diagnosticReason))
+            .toEqual(['focus', 'outbox', 'other-tab']);
+        expect(outbox.deliverTurn).not.toHaveBeenCalled();
+    });
+
     it('updates immediately and speaks an approved reply without an authorization or TTS round trip', async () => {
         await setup();
         let events!: BrowserSpeechEvents;

@@ -12,7 +12,7 @@ from uuid import uuid4
 from fastapi import Depends, HTTPException, Request
 from sqlalchemy import func, select, text, update
 from sqlalchemy.exc import DBAPIError, SQLAlchemyError
-from ..diagnostics import count
+from ..diagnostics import count, stage
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -52,11 +52,12 @@ async def ai_user(request: Request, user: User = Depends(current_user), db: Sess
     if not IS_WORKER and not settings.durable_ai_state and not settings.ai_keyring and not settings.openrouter_api_key and settings.ai_quota_limits == "{}":
         yield user
         return
-    if hasattr(request.state, 'authority_keys'):
-        keys = request.state.authority_keys
-    else:
-        rows = db.scalars(select(AiCredential).where(AiCredential.user_id == user.id, AiCredential.disabled.is_(False), func.now().is_not(None))) if settings.ai_keyring else ()
-        keys = {row.provider: (row.revision, row.version, row.sealed) for row in rows}
+    with stage('credentials'):
+        if hasattr(request.state, 'authority_keys'):
+            keys = request.state.authority_keys
+        else:
+            rows = db.scalars(select(AiCredential).where(AiCredential.user_id == user.id, AiCredential.disabled.is_(False), func.now().is_not(None))) if settings.ai_keyring else ()
+            keys = {row.provider: (row.revision, row.version, row.sealed) for row in rows}
     token = _context.set((request.scope, user.id, keys))
     try:
         yield user
@@ -72,7 +73,8 @@ def personal(provider):
     revision, version, data = ctx[2][provider]
     cache = ctx[0].setdefault('marai_decrypted_keys', {})
     identity = (provider, revision)
-    if identity not in cache: cache[identity] = unseal(ctx[1], provider, version, data)
+    if identity not in cache:
+        with stage('credentials.decrypt'): cache[identity] = unseal(ctx[1], provider, version, data)
     return cache[identity]
 
 
@@ -96,14 +98,14 @@ async def capacity(provider, model, key, individual, tokens=0, chars=0):
                    tokens=tokens, chars=chars, margin=1 if individual else 1-settings.ai_shared_margin)
     command = dict(command='reserve', **{k:v for k,v in identity.items() if k!='owner'},
         provider=provider, individual=individual, revision=keys[provider][0] if individual else None, bucket=bucket, payload=payload)
-    result = await rpc(scope, 'ACCOUNT_STATE', owner, command)
-    if result.get('needs_seed'):
-        # One-time cutover, preserving the existing PostgreSQL budget and
-        # outstanding leases. Never hold its connection during an RPC/model call.
-        with database_session(scope) as db:
-            previous = db.scalar(select(AiCapacity.value).where(AiCapacity.bucket == bucket, func.now().is_not(None))) or {}
-        await rpc(scope, 'AI_CAPACITY', bucket, dict(command='seed', state=previous))
+    with stage('quota.reserve'):
         result = await rpc(scope, 'ACCOUNT_STATE', owner, command)
+        if result.get('needs_seed'):
+            # One-time cutover; keep SQL outside every RPC/model call.
+            with database_session(scope) as db:
+                previous = db.scalar(select(AiCapacity.value).where(AiCapacity.bucket == bucket, func.now().is_not(None))) or {}
+            await rpc(scope, 'AI_CAPACITY', bucket, dict(command='seed', state=previous))
+            result = await rpc(scope, 'ACCOUNT_STATE', owner, command)
     if result.get('needs_seed'): raise Exhausted(2)
     if result.get('denied'):
         if result.get('status') in (403, 451): raise HTTPException(403, 'O serviço recusou esta solicitação.')
@@ -139,7 +141,8 @@ async def ranked_shared(routes, models):
     if not ctx or not enabled(ctx[0]) or len(routes) < 2: return rank_shared(routes, models)
     config = json.loads(settings.ai_quota_limits)
     identities = [quota_identity(p, models[p], key, config) for p,key,_ in routes]
-    states = await asyncio.gather(*(rpc(ctx[0], 'AI_CAPACITY', bucket, dict(command='peek', fingerprint=fp)) for bucket,fp,_ in identities))
+    with stage('quota.rank'):
+        states = await asyncio.gather(*(rpc(ctx[0], 'AI_CAPACITY', bucket, dict(command='peek', fingerprint=fp)) for bucket,fp,_ in identities))
     now = time()
     def score(i):
         _, _, limits = identities[i]; state = states[i]
@@ -250,7 +253,7 @@ def reserve(provider, model, key, individual, tokens=0, chars=0):
     amounts = {"rpm": (60, 1), "rpd": (86400, 1), "tpm": (60, tokens),
                "tpd": (86400, tokens), "characters": (86400, chars)}
     margin = 1 if individual else 1 - settings.ai_shared_margin
-    with database_session(ctx[0]) as db:
+    with stage('quota.reserve'), database_session(ctx[0]) as db:
         row = capacity_row(db, bucket)
         data = dict(row.value)
         if individual:
@@ -296,7 +299,7 @@ def reserve(provider, model, key, individual, tokens=0, chars=0):
         raise
     finally:
         try:
-            with database_session(ctx[0]) as db:
+            with stage('quota.settle'), database_session(ctx[0]) as db:
                 row = capacity_row(db, bucket)
                 data = dict(row.value)
                 data.get("leases", {}).pop(lease, None)

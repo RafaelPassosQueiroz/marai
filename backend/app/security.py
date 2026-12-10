@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session as DBSession
 from .config import IS_WORKER, settings
 from .database import get_db, inline_on_workers
-from .diagnostics import stage
+from .diagnostics import stage, timed
 from .models import Session, User
 
 from .passwords import hasher
@@ -62,6 +62,7 @@ def session_digest(request: Request) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+@timed('auth')
 async def session_user(request: Request, db: DBSession = Depends(get_db)):
     from .services.durable_resources import authenticate, enabled
     if enabled(request.scope):

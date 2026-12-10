@@ -133,7 +133,9 @@ def test_only_the_same_in_progress_turn_can_be_retried(client, ai, monkeypatch):
     pending = turn(client, conv, "pending-turn-001")
     assert pending.status_code == 409
     assert pending.headers["Retry-After"] == "2"
-    assert pending.headers["Access-Control-Expose-Headers"] == "Retry-After"
+    assert {value.strip() for value in pending.headers["Access-Control-Expose-Headers"].split(",")} == {
+        "Retry-After", "Server-Timing", "X-Marai-Diagnostic-Id",
+    }
     conflict = turn(client, conv, "different-turn-002")
     assert conflict.status_code == 409
     assert "Retry-After" not in conflict.headers

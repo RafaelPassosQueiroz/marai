@@ -16,6 +16,7 @@ from ..repositories import (
 )
 from ..viewmodels.conversation import HISTORY_LIMIT, submit_turn
 from ..config import settings
+from ..diagnostics import stage
 from ..services.conversation_journal import ensure_journal, journal
 from ..viewmodels.fast_conversation import fast_turn
 
@@ -179,15 +180,17 @@ async def audio_turn(
     try:
         if mime not in AUDIO_EXTENSIONS:
             raise HTTPException(415, "Formato de áudio não suportado.")
-        content = await audio.read(settings.max_audio_bytes + 1)
+        with stage('audio.read'):
+            content = await audio.read(settings.max_audio_bytes + 1)
         if len(content) > settings.max_audio_bytes:
             raise HTTPException(413, "Áudio muito grande. Grave uma mensagem mais curta.")
         if len(content) < 500:
             raise HTTPException(422, "O áudio está vazio ou muito curto. Grave novamente.")
-        duration = audio_duration(content, mime)
-        if duration is None and mime == "audio/webm":
-            from ..services.audio_input import webm_duration
-            duration = webm_duration(content)
+        with stage('audio.validate'):
+            duration = audio_duration(content, mime)
+            if duration is None and mime == "audio/webm":
+                from ..services.audio_input import webm_duration
+                duration = webm_duration(content)
         if duration is not None and duration > settings.max_audio_seconds + 2:
             raise HTTPException(413, "O áudio deve ter até dois minutos.")
         return await fast_turn(conversation_id, data, user, db, request.scope,

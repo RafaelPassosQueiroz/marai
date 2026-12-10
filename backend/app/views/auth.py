@@ -140,13 +140,16 @@ async def login(
     if not valid or not user_id:
         raise HTTPException(401, "E-mail ou senha incorretos.")
     # An in-flight login must not create a session with the old password after reset.
-    async with account_change(request, db, user_id):
+    async with account_change(request, db, user_id) as grant:
         user = lock_user(db, user_id)
         if user is None or user.password_hash != password_hash:
             raise HTTPException(401, "E-mail ou senha incorretos.")
         raw = establish_session(db, user, response)
+        if grant is not None:
+            grant['seed_hash'] = hashlib.sha256(raw.encode()).hexdigest()
         output = UserOutput.model_validate(user)
-    await prime(request, db, user_id, raw)
+    if grant is None:
+        await prime(request, db, user_id, raw)
     return output
 
 
