@@ -77,8 +77,8 @@ it('reuses the prepared voice across messages and prefers recognizable gender am
     expect(engine.getVoices).toHaveBeenCalledTimes(lookups);
 });
 
-it('reveals only real word boundaries, and complete sentences only after their end', async () => {
-    const text = 'Hello friend. Another day.';
+it('reveals the current word at real starts and boundaries, even when charLength is zero or too large', async () => {
+    const text = 'Hello dear friend. Another day.';
     const factory = await prepareBrowserSpeech('en', new AbortController().signal);
     const player = factory!(text, 'B1', events);
     player.start();
@@ -86,21 +86,105 @@ it('reveals only real word boundaries, and complete sentences only after their e
     first.onboundary?.({ name: 'word', charIndex: 0, charLength: 5 });
     expect(events.progress).not.toHaveBeenCalled();
     first.onstart?.();
-    first.onboundary?.({ name: 'word', charIndex: 0, charLength: 5 });
     expect(events.progress).toHaveBeenLastCalledWith(5);
-    first.onboundary?.({ name: 'word', charIndex: 6, charLength: 0 });
-    expect(events.progress).toHaveBeenLastCalledWith(6);
-    first.onboundary?.({ name: 'sentence', charIndex: 0, charLength: first.text.length });
-    first.onboundary?.({ name: 'word', charIndex: 999, charLength: 8 });
-    expect(events.progress).toHaveBeenCalledTimes(2);
+    first.onboundary?.({ name: 'word', charIndex: 0, charLength: 0 });
     first.onend?.();
     expect(events.progress).toHaveBeenLastCalledWith(first.text.length);
-    expect(engine.utterance).not.toBe(first);
+    const remainder = engine.utterance;
+    expect(remainder.text).toBe('dear friend. ');
+    remainder.onstart?.();
+    expect(events.progress).toHaveBeenLastCalledWith(text.indexOf(' friend'));
+    remainder.onboundary?.({ name: 'word', charIndex: 0, charLength: remainder.text.length });
+    expect(events.progress).toHaveBeenLastCalledWith(text.indexOf(' friend'));
+    remainder.onboundary?.({ name: 'word', charIndex: 5, charLength: 0 });
+    expect(events.progress).toHaveBeenLastCalledWith(text.indexOf('.'));
+    const calls = vi.mocked(events.progress).mock.calls.length;
+    for (const charIndex of [-1, 999, .5]) remainder.onboundary?.({ name: 'word', charIndex, charLength: 8 });
+    remainder.onboundary?.({ name: 'sentence', charIndex: 0, charLength: remainder.text.length });
+    expect(events.progress).toHaveBeenCalledTimes(calls);
+    remainder.onend?.();
+    expect(engine.utterance.text).toBe('Another day.');
     engine.utterance.onstart?.();
+    expect(events.progress).toHaveBeenLastCalledWith(text.indexOf(' day'));
+    engine.utterance.onboundary?.({ name: 'word', charIndex: 8, charLength: 0 });
     engine.utterance.onend?.();
     expect(events.progress).toHaveBeenLastCalledWith(text.length);
     expect(events.end).toHaveBeenCalledTimes(1);
     expect(events.error).not.toHaveBeenCalled();
+});
+
+it.each(Object.keys(browserLocales) as Language[])('follows actual word starts without boundary events in %s, without repeating or losing text', async language => {
+    const text = language === 'ja' ? 'こんにちは。今日は良い天気ですね。' : 'Hello, dear friend! Another day.';
+    const factory = await prepareBrowserSpeech(language, new AbortController().signal);
+    const player = factory!(text, 'A2', events);
+    player.start();
+    expect(events.progress).not.toHaveBeenCalled();
+    let delivered = '', previous = 0, count = 0;
+    while (!vi.mocked(events.end).mock.calls.length && count++ < 50) {
+        const utterance = engine.utterance;
+        const countBefore = vi.mocked(events.progress).mock.calls.length;
+        utterance.onstart?.();
+        expect(vi.mocked(events.progress).mock.calls.length).toBeGreaterThan(countBefore);
+        const end = vi.mocked(events.progress).mock.lastCall![0];
+        expect(end).toBeGreaterThan(previous);
+        expect(text.slice(previous, end).trim().length).toBeGreaterThan(0);
+        expect(utterance.rate).toBe(.9);
+        delivered += utterance.text;
+        previous = end;
+        utterance.onend?.();
+    }
+    expect(count).toBeLessThan(50);
+    expect(delivered).toBe(text);
+    expect(events.end).toHaveBeenCalledTimes(1);
+    expect(events.error).not.toHaveBeenCalled();
+});
+
+it('remembers word-event support across replies and keeps later sentences continuous', async () => {
+    const factory = await prepareBrowserSpeech('en', new AbortController().signal);
+    const first = factory!('Hello friend.', 'B1', events);
+    first.start(); engine.utterance.onstart?.();
+    engine.utterance.onboundary?.({ name: 'word', charIndex: 0, charLength: 0 });
+    engine.utterance.onend?.(); engine.utterance.onstart?.();
+    engine.utterance.onboundary?.({ name: 'word', charIndex: 0, charLength: 0 });
+    engine.utterance.onend?.();
+    const second = factory!('Another friendly day.', 'B1', events);
+    second.start();
+    expect(engine.utterance.text).toBe('Another friendly day.');
+    engine.utterance.onstart?.();
+    expect(events.progress).toHaveBeenLastCalledWith(7);
+    engine.utterance.onboundary?.({ name: 'word', charIndex: 8, charLength: 0 });
+    expect(events.progress).toHaveBeenLastCalledWith(16);
+    second.cancel();
+});
+
+it('does not start the next word or reveal it when an end event races with pause', async () => {
+    const factory = await prepareBrowserSpeech('en', new AbortController().signal);
+    const player = factory!('Hello friend.', 'B1', events);
+    player.start(); engine.utterance.onstart?.();
+    player.pause();
+    engine.utterance.onend?.();
+    expect(engine.speak).toHaveBeenCalledTimes(1);
+    expect(events.progress).toHaveBeenLastCalledWith(6);
+    player.resume();
+    expect(engine.speak).toHaveBeenCalledTimes(2);
+    expect(engine.utterance.text).toBe('friend.');
+    expect(events.progress).toHaveBeenLastCalledWith(6);
+    engine.utterance.onstart?.();
+    expect(events.progress).toHaveBeenLastCalledWith(12);
+    player.cancel();
+});
+
+it('can pause voice startup without a false timeout, then restores its timeout on resume', async () => {
+    vi.useFakeTimers();
+    const factory = await prepareBrowserSpeech('en', new AbortController().signal);
+    const player = factory!('Hello friend.', 'B1', events);
+    player.start(); player.pause();
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(events.progress).not.toHaveBeenCalled();
+    expect(events.error).not.toHaveBeenCalled();
+    player.resume();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(events.error).toHaveBeenCalledWith('start-timeout', false);
 });
 
 it('pauses, resumes, restarts and ignores retired callbacks after cancellation', async () => {
