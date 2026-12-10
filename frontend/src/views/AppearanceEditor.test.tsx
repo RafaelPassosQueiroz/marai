@@ -51,7 +51,7 @@ it('uses visual options and keeps hair, colors, clothes, accessories and voice i
             root.render(<Harness />);
         });
         expect([...element.querySelectorAll('[role="tab"]')].map((tab) => tab.textContent)).toEqual(
-            ['Gênero e voz', 'Rosto', 'Cabelo', 'Roupas', 'Acessórios'],
+            ['Gênero', 'Rosto', 'Cabelo', 'Roupas', 'Acessórios'],
         );
         expect(element.querySelectorAll('.voice-choice')).toHaveLength(2);
         expect(element.textContent).not.toContain('Neutre');
@@ -89,7 +89,7 @@ it('uses visual options and keeps hair, colors, clothes, accessories and voice i
         expect(current!.appearance.glasses).toBe('round');
         expect(current!.appearance.hat).toBe('beanie');
         expect(current!.appearance.earrings).toBe(true);
-        await click('Gênero e voz');
+        await click('Gênero');
         await click('Masculin');
         expect(current!.voice).toBe('male');
         expect(current!.appearance.presentation).toBe('masculine');

@@ -67,25 +67,12 @@ function sentences(text: string, language: Language) {
         .map(value => ({ text: value[0], offset: value.index }));
 }
 
-function words(text: string, language: Language) {
-    if (typeof Intl.Segmenter === 'function') {
-        return [...new Intl.Segmenter(language, { granularity: 'word' }).segment(text)]
-            .filter(value => value.isWordLike)
-            .map(value => ({ start: value.index, end: value.index + value.segment.length }));
-    }
-    return [...text.matchAll(/[\p{L}\p{N}\p{M}]+(?:['’][\p{L}\p{N}\p{M}]+)*/gu)]
-        .map(value => ({ start: value.index, end: value.index + value[0].length }));
-}
-
 function player(engine: SpeechSynthesis, voice: SpeechSynthesisVoice, language: Language,
-    text: string, level: Level, events: BrowserSpeechEvents,
-    support: { wordBoundaries: boolean | null }): BrowserSpeech {
-    const parts = sentences(text, language).filter(part => part.text.trim())
-        .map(part => ({ ...part, words: words(part.text, language) }));
+    text: string, level: Level, events: BrowserSpeechEvents): BrowserSpeech {
+    const parts = sentences(text, language).filter(part => part.text.trim());
     let current: SpeechSynthesisUtterance | null = null;
     let generation = 0;
     let index = 0;
-    let cursor = 0;
     let spoken = false;
     let stopped = false;
     let paused = false;
@@ -118,20 +105,10 @@ function player(engine: SpeechSynthesis, voice: SpeechSynthesisVoice, language: 
         if (stopped || paused) return;
         if (index >= parts.length) { events.end(); return; }
         const part = parts[index];
-        const remaining = part.words.filter(word => word.end > cursor);
-        // Learn capabilities from the first real spoken word, without a silent
-        // probe, guessed timestamps or repeating any of the user's answer.
-        // Engines without word events use actual utterance starts per word.
-        const end = support.wordBoundaries === true ? part.text.length : remaining[1]?.start ?? part.text.length;
-        const offset = part.offset + cursor;
-        const chunk = part.text.slice(cursor, end);
-        const chunkWords = remaining.filter(word => word.start < end)
-            .map(word => ({ start: word.start - cursor, end: word.end - cursor }));
         const revision = generation;
-        const utterance = new SpeechSynthesisUtterance(chunk);
+        const utterance = new SpeechSynthesisUtterance(part.text);
         let began = false;
         let announced = false;
-        let boundarySeen = false;
         current = utterance;
         utterance.voice = voice;
         utterance.lang = browserLocales[language];
@@ -141,7 +118,6 @@ function player(engine: SpeechSynthesis, voice: SpeechSynthesisVoice, language: 
             if (paused || announced) return;
             announced = true;
             events.start();
-            if (chunkWords.length) reveal(offset + chunkWords[0].end);
         };
         utterance.onstart = () => {
             if (!active()) return;
@@ -150,25 +126,10 @@ function player(engine: SpeechSynthesis, voice: SpeechSynthesisVoice, language: 
             spoken = true;
             announce();
         };
-        utterance.onboundary = event => {
-            if (!active() || !began || paused || event.name !== 'word') return;
-            const start = event.charIndex;
-            if (!Number.isInteger(start) || start < 0 || start >= chunk.length) return;
-            const word = chunkWords.find(value => value.end > start);
-            if (!word) return;
-            boundarySeen = true;
-            support.wordBoundaries = true;
-            // charLength can be zero or describe more than the current word.
-            // Derive its end from the original text at the real event position.
-            reveal(offset + word.end);
-        };
         utterance.onend = () => {
             if (!active()) return;
-            support.wordBoundaries = boundarySeen;
-            reveal(offset + chunk.length);
             clear();
-            cursor = end;
-            if (cursor >= part.text.length) { index++; cursor = 0; }
+            index++;
             speak();
         };
         utterance.onerror = event => {
@@ -187,6 +148,10 @@ function player(engine: SpeechSynthesis, voice: SpeechSynthesisVoice, language: 
         resumed = () => { if (began) announce(); else watchStart(); };
         watchStart();
         try {
+            // Show this whole sentence before submitting it to the engine.
+            // Keep its natural prosody; never split it into word utterances.
+            reveal(part.offset + part.text.length);
+            if (!active() || paused) return;
             if (engine.paused) engine.resume();
             engine.speak(utterance);
         } catch {
@@ -215,7 +180,7 @@ function player(engine: SpeechSynthesis, voice: SpeechSynthesisVoice, language: 
             stopped = false;
             paused = false;
             spoken = false;
-            index = cursor = progress = 0;
+            index = progress = 0;
             speak();
         },
         cancel,
@@ -231,6 +196,5 @@ export async function prepareBrowserSpeech(language: Language, signal: AbortSign
         if (signal.aborted) throw error;
         return null;
     }
-    const support = { wordBoundaries: null as boolean | null };
-    return voice ? (text, level, events) => player(engine, voice, language, text, level, events, support) : null;
+    return voice ? (text, level, events) => player(engine, voice, language, text, level, events) : null;
 }
